@@ -1,0 +1,155 @@
+// The game exposes window.__race for tests:
+//   state()            -> snapshot { phase, lap, totalLaps, speed, x, y, angle, offroad, position, raceTime, bestTime, ai: [{x,y,lap}] }
+//   step(dt, frames)   -> advance the simulation by hand (the real loop is paused with ?manual=1)
+//   setInput({up,down,left,right})
+//   setAutopilot(bool) -> the player car drives itself along the racing line
+const { test, expect } = require('@playwright/test');
+
+const state = (page) => page.evaluate(() => window.__race.state());
+const step = (page, frames) => page.evaluate((n) => window.__race.step(1 / 60, n), frames);
+
+async function startRace(page) {
+  await page.keyboard.press('Enter');
+  await step(page, 60 * 4); // let the 3-2-1 countdown finish
+  expect((await state(page)).phase).toBe('racing');
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/?manual=1');
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+});
+
+test('page loads with a canvas, a title screen and no errors', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  await page.goto('/');
+  await expect(page).toHaveTitle(/Racer/i);
+  const canvas = page.locator('canvas#game');
+  await expect(canvas).toBeVisible();
+  const box = await canvas.boundingBox();
+  expect(box.width).toBeGreaterThan(600);
+  expect((await state(page)).phase).toBe('title');
+  await page.waitForTimeout(300);
+  expect(errors).toEqual([]);
+});
+
+test('Enter starts a countdown, then the race', async ({ page }) => {
+  await page.keyboard.press('Enter');
+  expect((await state(page)).phase).toBe('countdown');
+  await step(page, 60);
+  expect((await state(page)).phase).toBe('countdown');
+  await step(page, 60 * 3);
+  expect((await state(page)).phase).toBe('racing');
+});
+
+test('the car cannot move during the countdown', async ({ page }) => {
+  await page.keyboard.press('Enter');
+  const before = await state(page);
+  await page.evaluate(() => window.__race.setInput({ up: true }));
+  await step(page, 60);
+  const after = await state(page);
+  expect(after.speed).toBe(0);
+  expect(after.x).toBe(before.x);
+});
+
+test('holding up accelerates the car and moves it', async ({ page }) => {
+  await startRace(page);
+  const before = await state(page);
+  await page.keyboard.down('ArrowUp');
+  await step(page, 60);
+  await page.keyboard.up('ArrowUp');
+  const after = await state(page);
+  expect(after.speed).toBeGreaterThan(50);
+  const moved = Math.hypot(after.x - before.x, after.y - before.y);
+  expect(moved).toBeGreaterThan(20);
+});
+
+test('WASD works too, and steering turns the car', async ({ page }) => {
+  await startRace(page);
+  await page.keyboard.down('w');
+  await step(page, 30);
+  const before = await state(page);
+  await page.keyboard.down('d');
+  await step(page, 30);
+  await page.keyboard.up('d');
+  await page.keyboard.up('w');
+  const after = await state(page);
+  expect(after.angle).not.toBeCloseTo(before.angle, 1);
+});
+
+test('braking slows the car down', async ({ page }) => {
+  await startRace(page);
+  await page.evaluate(() => window.__race.setInput({ up: true }));
+  await step(page, 90);
+  const fast = (await state(page)).speed;
+  await page.evaluate(() => window.__race.setInput({ down: true }));
+  await step(page, 30);
+  expect((await state(page)).speed).toBeLessThan(fast);
+});
+
+test('driving off the road caps the speed', async ({ page }) => {
+  await startRace(page);
+  await page.evaluate(() => window.__race.setInput({ up: true }));
+  await step(page, 120);
+  const onRoad = await state(page);
+  // steer hard left until we leave the road
+  await page.evaluate(() => window.__race.setInput({ up: true, left: true }));
+  let s = onRoad;
+  for (let i = 0; i < 40 && !s.offroad; i++) {
+    await step(page, 5);
+    s = await state(page);
+  }
+  expect(s.offroad).toBe(true);
+  await page.evaluate(() => window.__race.setInput({ up: true }));
+  await step(page, 90);
+  s = await state(page);
+  if (s.offroad) expect(s.speed).toBeLessThan(onRoad.speed * 0.6);
+});
+
+test('AI cars drive during the race', async ({ page }) => {
+  await startRace(page);
+  const before = (await state(page)).ai;
+  expect(before.length).toBeGreaterThanOrEqual(3);
+  await step(page, 120);
+  const after = (await state(page)).ai;
+  after.forEach((car, i) => {
+    expect(Math.hypot(car.x - before[i].x, car.y - before[i].y)).toBeGreaterThan(50);
+  });
+});
+
+test('a full race on autopilot counts 3 laps, finishes and saves the best time', async ({ page }) => {
+  await startRace(page);
+  await page.evaluate(() => window.__race.setAutopilot(true));
+  let s = await state(page);
+  expect(s.lap).toBe(1);
+  let sawLap2 = false;
+  for (let i = 0; i < 400 && s.phase === 'racing'; i++) {
+    await step(page, 60);
+    s = await state(page);
+    if (s.lap === 2) sawLap2 = true;
+  }
+  expect(sawLap2).toBe(true);
+  expect(s.phase).toBe('finished');
+  expect(s.position).toBeGreaterThanOrEqual(1);
+  expect(s.position).toBeLessThanOrEqual(4);
+  expect(s.raceTime).toBeGreaterThan(10);
+  const saved = await page.evaluate(() => Number(localStorage.getItem('racer.bestTime')));
+  expect(saved).toBeCloseTo(s.raceTime, 2);
+
+  // Enter restarts
+  await page.keyboard.press('Enter');
+  s = await state(page);
+  expect(s.phase).toBe('countdown');
+  expect(s.lap).toBe(1);
+  expect(s.bestTime).toBeCloseTo(saved, 2);
+});
+
+test('driving backwards past the line does not count a lap', async ({ page }) => {
+  await startRace(page);
+  await page.evaluate(() => window.__race.setInput({ down: true }));
+  await step(page, 60 * 6);
+  const s = await state(page);
+  expect(s.lap).toBe(1);
+});

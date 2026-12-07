@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kerb Racer</title>
+<style>
+  :root { --ink: #f4f1ea; --panel: rgba(18, 20, 26, 0.82); --accent: #fb5607; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1b1d22; color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; touch-action: none;
+    -webkit-user-select: none; user-select: none; }
+  canvas#game { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+  .hud { position: fixed; pointer-events: none; font-variant-numeric: tabular-nums; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
+  .hud .label { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; opacity: .75; }
+  .hud .big { font-size: 34px; font-weight: 800; line-height: 1; }
+  .hud .mid { font-size: 18px; font-weight: 700; }
+  #hud-left { top: 16px; left: 18px; display: flex; gap: 28px; }
+  #hud-right { top: 16px; right: 18px; text-align: right; }
+  #hud-speed { bottom: 18px; left: 18px; }
+  #banner { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none;
+    font-size: min(22vw, 180px); font-weight: 900; font-style: italic; color: #fff;
+    text-shadow: 0 6px 0 var(--accent), 0 10px 30px rgba(0,0,0,.5); }
+  .overlay { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(10,12,16,.45); }
+  .overlay[hidden], #banner[hidden], .touch[hidden] { display: none; }
+  .card { background: var(--panel); border-radius: 14px; padding: 32px 40px; text-align: center; max-width: min(92vw, 460px);
+    box-shadow: 0 20px 60px rgba(0,0,0,.45); }
+  .card h1 { margin: 0 0 6px; font-size: 52px; font-weight: 900; font-style: italic; letter-spacing: -.02em; line-height: 1; }
+  .card h1 span { color: var(--accent); }
+  .card h2 { margin: 0 0 14px; font-size: 40px; font-weight: 900; font-style: italic; }
+  .card p { margin: 8px 0; opacity: .85; line-height: 1.45; }
+  .card table { margin: 14px auto; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  .card td { padding: 3px 12px; text-align: left; }
+  .card td + td { text-align: right; font-weight: 700; }
+  kbd { background: #2b2f38; border-radius: 4px; padding: 1px 6px; font: inherit; font-size: .9em; border-bottom: 2px solid #111; }
+  button.go { margin-top: 16px; font: inherit; font-weight: 800; font-size: 18px; color: #fff; background: var(--accent);
+    border: 0; border-radius: 10px; padding: 12px 28px; cursor: pointer; }
+  button.go:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+  .newbest { color: #ffbe0b; font-weight: 800; }
+  .touch { position: fixed; bottom: 18px; display: flex; gap: 14px; }
+  .touch button { width: 76px; height: 76px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35);
+    background: rgba(20,22,28,.5); color: #fff; font-size: 28px; font-weight: 800; touch-action: none; }
+  .touch button.on { background: rgba(251,86,7,.7); }
+  #touch-left { left: 18px; bottom: 70px; }
+  #touch-right { right: 18px; bottom: 230px; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="hud-left" class="hud">
+  <div><div class="label">Lap</div><div class="big" id="hud-lap">1/3</div></div>
+  <div><div class="label">Position</div><div class="big" id="hud-pos">4th</div></div>
+</div>
+<div id="hud-right" class="hud">
+  <div class="label">Time</div><div class="big" id="hud-time">0:00.00</div>
+  <div class="label" style="margin-top:8px">Best race</div><div class="mid" id="hud-best">--</div>
+</div>
+<div id="hud-speed" class="hud"><span class="big" id="hud-kmh">0</span> <span class="label">km/h</span></div>
+<div id="banner" hidden></div>
+
+<div class="overlay" id="title">
+  <div class="card">
+    <h1>KERB <span>RACER</span></h1>
+    <p>Three laps. Three rivals. Stay on the tarmac.</p>
+    <p><kbd>↑</kbd> <kbd>W</kbd> gas &nbsp; <kbd>↓</kbd> <kbd>S</kbd> brake &nbsp; <kbd>←</kbd><kbd>→</kbd> <kbd>A</kbd><kbd>D</kbd> steer</p>
+    <p id="title-best"></p>
+    <button class="go" id="btn-start">Start race <small>(Enter)</small></button>
+  </div>
+</div>
+
+<div class="overlay" id="results" hidden>
+  <div class="card">
+    <h2 id="res-pos">1st place</h2>
+    <table id="res-table"></table>
+    <p id="res-best"></p>
+    <button class="go" id="btn-again">Race again <small>(Enter)</small></button>
+  </div>
+</div>
+
+<div class="touch" id="touch-left" hidden>
+  <button data-k="left" aria-label="Steer left">◀</button>
+  <button data-k="right" aria-label="Steer right">▶</button>
+</div>
+<div class="touch" id="touch-right" hidden style="flex-direction:column">
+  <button data-k="up" aria-label="Gas">▲</button>
+  <button data-k="down" aria-label="Brake">▼</button>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  // ---------- constants ----------
+  const MANUAL = new URLSearchParams(location.search).has('manual');
+  const TOTAL_LAPS = 3;
+  const ROAD_HW = 95;           // half width of the road
+  const SPACING = 20;           // distance between track samples
+  const MAX_SPEED = 560;
+  const OFFROAD_MAX = 210;
+  const ACCEL = 300, BRAKE = 620, REV_ACCEL = 260, REV_MAX = 170, COAST = 140, OFFROAD_DECEL = 700;
+  const STEER_RATE = 2.7;
+  const CAR_R = 19;
+  const KMH = 0.4;
+  const BEST_KEY = 'racer.bestTime';
+
+  const CONTROL = [
+    [0, 0], [900, -40], [1500, 100], [1750, 500], [1500, 850], [1100, 800], [900, 1050],
+    [1100, 1400], [1700, 1500], [1900, 1900], [1500, 2200], [700, 2150], [200, 1900],
+    [-200, 1500], [-100, 1000], [300, 700], [100, 350], [-300, 250],
+  ];
+  const START_AT = [620, -30];
+
+  // ---------- track ----------
+  function buildTrack(ctrl) {
+    const dense = [];
+    const n = ctrl.length;
+    for (let i = 0; i < n; i++) {
+      const p0 = ctrl[(i - 1 + n) % n], p1 = ctrl[i], p2 = ctrl[(i + 1) % n], p3 = ctrl[(i + 2) % n];
+      for (let t = 0; t < 1; t += 0.02) {
+        const t2 = t * t, t3 = t2 * t;
+        const f = (a, b, c, d) => 0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+        dense.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]);
+      }
+    }
+    // resample at even spacing
+    const xs = [], ys = [];
+    let carry = 0;
+    xs.push(dense[0][0]); ys.push(dense[0][1]);
+    for (let i = 0; i < dense.length; i++) {
+      const a = dense[i], b = dense[(i + 1) % dense.length];
+      const seg = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      let d = SPACING - carry;
+      while (d <= seg) {
+        xs.push(a[0] + (b[0] - a[0]) * d / seg);
+        ys.push(a[1] + (b[1] - a[1]) * d / seg);
+        d += SPACING;
+      }
+      carry = seg - (d - SPACING);
+    }
+    // drop a last point that sits on top of the first
+    if (Math.hypot(xs[xs.length - 1] - xs[0], ys[ys.length - 1] - ys[0]) < SPACING * 0.5) { xs.pop(); ys.pop(); }
+    // put the start line (index 0) on the start straight, so the grid behind it is straight too
+    let s0 = 0, sd = Infinity;
+    for (let i = 0; i < xs.length; i++) {
+      const d = Math.hypot(xs[i] - START_AT[0], ys[i] - START_AT[1]);
+      if (d < sd) { sd = d; s0 = i; }
+    }
+    xs.push(...xs.splice(0, s0)); ys.push(...ys.splice(0, s0));
+    const N = xs.length;
+    const ang = new Float64Array(N);
+    for (let i = 0; i < N; i++) {
+      const j = (i + 1) % N, k = (i - 1 + N) % N;
+      ang[i] = Math.atan2(ys[j] - ys[k], xs[j] - xs[k]);
+    }
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = 0; i < N; i++) {
+      minX = Math.min(minX, xs[i]); maxX = Math.max(maxX, xs[i]);
+      minY = Math.min(minY, ys[i]); maxY = Math.max(maxY, ys[i]);
+    }
+    return { xs, ys, ang, N, bounds: { minX, minY, maxX, maxY } };
+  }
+  const track = buildTrack(CONTROL);
+  const N = track.N;
+
+  const wrapAngle = (a) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
+  const wrapIdx = (i) => ((i % N) + N) % N;
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+  function nearestIdx(x, y, hint, window = 30) {
+    let best = hint, bestD = Infinity;
+    for (let o = -window; o <= window; o++) {
+      const i = wrapIdx(hint + o);
+      const dx = track.xs[i] - x, dy = track.ys[i] - y, d = dx * dx + dy * dy;
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+  function lateral(x, y, i) {
+    const a = track.ang[i];
+    return (x - track.xs[i]) * -Math.sin(a) + (y - track.ys[i]) * Math.cos(a);
+  }
+  // how sharp the road gets over the next `len` samples (sum of heading change, radians)
+  function curvatureAhead(i, len) {
+    let sum = 0;
+    for (let k = 0; k < len; k++) sum += Math.abs(wrapAngle(track.ang[wrapIdx(i + k + 1)] - track.ang[wrapIdx(i + k)]));
+    return sum;
+  }
+
+  // trees: seeded random, kept clear of the road
+  function seeded(seed) { return () => (seed = (seed * 16807) % 2147483647) / 2147483647; }
+  const trees = [];
+  (() => {
+    const rnd = seeded(42), b = track.bounds, pad = 500;
+    for (let t = 0; t < 900 && trees.length < 240; t++) {
+      const x = b.minX - pad + rnd() * (b.maxX - b.minX + 2 * pad);
+      const y = b.minY - pad + rnd() * (b.maxY - b.minY + 2 * pad);
+      let minD = Infinity;
+      for (let i = 0; i < N; i += 2) minD = Math.min(minD, Math.hypot(track.xs[i] - x, track.ys[i] - y));
+      if (minD > ROAD_HW + 90) trees.push({ x, y, r: 18 + rnd() * 22, shade: rnd() });
+    }
+  })();
+
+  // ---------- cars ----------
+  const CAR_COLORS = ['#e63946', '#3a86ff', '#ffbe0b'];
+  const AI_SKILL = [0.95, 0.91, 0.87];
+  let cars = [], player;
+
+  function makeCar(slot, color, isPlayer, skill) {
+    const back = 6 + slot * 5;
+    const idx = wrapIdx(-back);
+    const lat = slot % 2 ? 38 : -38;
+    const a = track.ang[idx];
+    return {
+      x: track.xs[idx] - Math.sin(a) * lat, y: track.ys[idx] + Math.cos(a) * lat,
+      angle: a, speed: 0, color, isPlayer, skill, lane: lat * 0.5,
+      idx, prog: -back, maxProg: -back, lap: 1, lapStart: 0, lapTimes: [],
+      finished: false, finishTime: 0, offroad: false, steer: 0,
+    };
+  }
+
+  // ---------- game state ----------
+  const game = { phase: 'title', countdown: 0, raceTime: 0, goFlash: 0, autopilot: false, position: 4, bestTime: null, newBest: false };
+  const stored = Number(localStorage.getItem(BEST_KEY));
+  game.bestTime = stored > 0 ? stored : null;
+  const skids = [];
+
+  function resetRace() {
+    cars = [];
+    for (let i = 0; i < 3; i++) cars.push(makeCar(i, CAR_COLORS[i], false, AI_SKILL[i]));
+    player = makeCar(3, '#fb5607', true, 1);
+    cars.push(player);
+    game.raceTime = 0;
+    game.autopilot = false;
+    game.position = 4;
+    game.newBest = false;
+    skids.length = 0;
+    cam.x = player.x; cam.y = player.y;
+  }
+
+  function startCountdown() {
+    resetRace();
+    game.phase = 'countdown';
+    game.countdown = 3;
+    showOverlay(null);
+  }
+
+  // ---------- input ----------
+  const keys = { up: false, down: false, left: false, right: false };
+  const touch = { up: false, down: false, left: false, right: false };
+  let override = { up: false, down: false, left: false, right: false };
+  const KEYMAP = { ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down', ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right' };
+
+  addEventListener('keydown', (e) => {
+    const k = KEYMAP[e.code];
+    if (k) { keys[k] = true; e.preventDefault(); return; }
+    if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+      if (game.phase === 'title' || game.phase === 'finished') { e.preventDefault(); startCountdown(); }
+    }
+    if (e.code === 'Escape' && game.phase !== 'title') { resetRace(); game.phase = 'title'; showOverlay('title'); }
+  });
+  addEventListener('keyup', (e) => { const k = KEYMAP[e.code]; if (k) keys[k] = false; });
+  addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+
+  function playerInput() {
+    if (game.autopilot) return aiInput(player, 0.97);
+    const up = keys.up || touch.up || override.up;
+    const down = keys.down || touch.down || override.down;
+    const steer = (keys.right || touch.right || override.right ? 1 : 0) - (keys.left || touch.left || override.left ? 1 : 0);
+    return { up, down, steer };
+  }
+
+  function aiInput(car, skill) {
+    const look = 4 + Math.floor(Math.abs(car.speed) / 45);
+    const ti = wrapIdx(car.idx + look);
+    const a = track.ang[ti];
+    const tx = track.xs[ti] - Math.sin(a) * car.lane, ty = track.ys[ti] + Math.cos(a) * car.lane;
+    const diff = wrapAngle(Math.atan2(ty - car.y, tx - car.x) - car.angle);
+    const steer = clamp(diff * 3, -1, 1);
+    const curv = curvatureAhead(car.idx, 8 + Math.floor(car.speed / 28));
+    const target = MAX_SPEED * skill * clamp(1 - curv * 0.55, 0.4, 1);
+    return { up: car.speed < target - 8, down: car.speed > target + 30, steer };
+  }
+
+  // ---------- simulation ----------
+  function updateCar(car, inp, dt) {
+    car.idx = nearestIdx(car.x, car.y, car.idx);
+    const lat = lateral(car.x, car.y, car.idx);
+    car.offroad = Math.abs(lat) > ROAD_HW;
+    const cap = car.offroad ? OFFROAD_MAX : MAX_SPEED;
+
+    if (inp.up && !inp.down) {
+      if (car.speed < 0) car.speed += BRAKE * dt;
+      else if (car.speed < cap) car.speed = Math.min(cap, car.speed + ACCEL * dt * (1 - 0.45 * car.speed / MAX_SPEED));
+    } else if (inp.down) {
+      car.speed -= (car.speed > 0 ? BRAKE : REV_ACCEL) * dt;
+    } else {
+      car.speed -= Math.sign(car.speed) * Math.min(Math.abs(car.speed), COAST * dt);
+    }
+    car.speed = clamp(car.speed, -REV_MAX, MAX_SPEED);
+    if (car.speed > cap) car.speed = Math.max(cap, car.speed - OFFROAD_DECEL * dt);
+
+    const grip = clamp(Math.abs(car.speed) / 180, 0, 1) * (1 - 0.3 * Math.abs(car.speed) / MAX_SPEED);
+    car.steer += (inp.steer - car.steer) * Math.min(1, dt * 12);
+    car.angle = wrapAngle(car.angle + car.steer * STEER_RATE * grip * dt * Math.sign(car.speed || 1));
+    car.x += Math.cos(car.angle) * car.speed * dt;
+    car.y += Math.sin(car.angle) * car.speed * dt;
+
+    // far from the road: an invisible fence
+    const lat2 = lateral(car.x, car.y, car.idx);
+    const FENCE = ROAD_HW + 420;
+    if (Math.abs(lat2) > FENCE) {
+      const a = track.ang[car.idx], push = Math.abs(lat2) - FENCE;
+      car.x -= -Math.sin(a) * Math.sign(lat2) * push;
+      car.y -= Math.cos(a) * Math.sign(lat2) * push;
+      car.speed *= 0.5;
+    }
+    // trees
+    if (car.offroad) {
+      for (const t of trees) {
+        const dx = car.x - t.x, dy = car.y - t.y, d = Math.hypot(dx, dy), min = t.r * 0.6 + CAR_R;
+        if (d < min && d > 0) { car.x = t.x + dx / d * min; car.y = t.y + dy / d * min; car.speed *= 0.35; }
+      }
+    }
+
+    // progress and laps
+    const ni = nearestIdx(car.x, car.y, car.idx);
+    let d = ni - car.idx;
+    if (d > N / 2) d -= N; else if (d < -N / 2) d += N;
+    car.idx = ni;
+    car.prog += d;
+    if (car.prog > car.maxProg) {
+      car.maxProg = car.prog;
+      const lap = Math.max(1, Math.floor(car.maxProg / N) + 1);
+      if (lap > car.lap && !car.finished) {
+        car.lapTimes.push(game.raceTime - car.lapStart);
+        car.lapStart = game.raceTime;
+        if (lap > TOTAL_LAPS) { car.finished = true; car.finishTime = game.raceTime; }
+        else car.lap = lap;
+      }
+    }
+
+    // skid marks when cornering hard
+    if (Math.abs(car.steer) > 0.6 && car.speed > 300 && !car.offroad) {
+      skids.push({ x: car.x, y: car.y, a: car.angle });
+      if (skids.length > 700) skids.shift();
+    }
+  }
+
+  function collideCars() {
+    for (let i = 0; i < cars.length; i++) for (let j = i + 1; j < cars.length; j++) {
+      const a = cars[i], b = cars[j];
+      const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy), min = CAR_R * 2;
+      if (d >= min || d === 0) continue;
+      const nx = dx / d, ny = dy / d, push = (min - d) / 2;
+      a.x -= nx * push; a.y -= ny * push; b.x += nx * push; b.y += ny * push;
+      // the car that hit from behind loses speed
+      const aBehind = Math.cos(a.angle) * nx + Math.sin(a.angle) * ny > 0;
+      if (aBehind) a.speed = Math.min(a.speed, b.speed * 0.95); else b.speed = Math.min(b.speed, a.speed * 0.95);
+    }
+  }
+
+  function rankCars() {
+    const order = [...cars].sort((a, b) => {
+      if (a.finished && b.finished) return a.finishTime - b.finishTime;
+      if (a.finished !== b.finished) return a.finished ? -1 : 1;
+      return b.prog - a.prog;
+    });
+    return order.indexOf(player) + 1;
+  }
+
+  function step(dt) {
+    if (game.phase === 'countdown') {
+      game.countdown -= dt;
+      if (game.countdown <= 0) { game.phase = 'racing'; game.raceTime = 0; game.goFlash = 0.8; }
+      return;
+    }
+    if (game.phase !== 'racing' && game.phase !== 'finished') return;
+    if (game.goFlash > 0) game.goFlash -= dt;
+    if (game.phase === 'racing') game.raceTime += dt;
+    for (const c of cars) {
+      if (c.isPlayer) updateCar(c, game.phase === 'finished' ? aiInput(c, 0.55) : playerInput(), dt);
+      else updateCar(c, aiInput(c, c.finished ? 0.55 : c.skill), dt);
+    }
+    collideCars();
+    if (game.phase === 'racing') {
+      game.position = rankCars();
+      if (player.finished) finishRace();
+    }
+  }
+
+  function finishRace() {
+    game.phase = 'finished';
+    game.raceTime = player.finishTime;
+    if (game.bestTime === null || player.finishTime < game.bestTime) {
+      game.bestTime = player.finishTime;
+      game.newBest = true;
+      try { localStorage.setItem(BEST_KEY, String(player.finishTime)); } catch (_) { /* storage blocked */ }
+    }
+    showResults();
+  }
+
+  // ---------- UI ----------
+  const $ = (id) => document.getElementById(id);
+  const fmt = (t) => {
+    if (t == null) return '--';
+    const m = Math.floor(t / 60), s = t - m * 60;
+    return `${m}:${s.toFixed(2).padStart(5, '0')}`;
+  };
+  const ordinal = (n) => n + (['th', 'st', 'nd', 'rd'][n] || 'th');
+
+  function showOverlay(which) {
+    $('title').hidden = which !== 'title';
+    $('results').hidden = which !== 'results';
+    $('title-best').textContent = game.bestTime ? `Best race: ${fmt(game.bestTime)}` : '';
+  }
+  function showResults() {
+    $('res-pos').textContent = `${ordinal(game.position)} place`;
+    const rows = player.lapTimes.map((t, i) => `<tr><td>Lap ${i + 1}</td><td>${fmt(t)}</td></tr>`).join('');
+    $('res-table').innerHTML = rows + `<tr><td>Total</td><td>${fmt(player.finishTime)}</td></tr>`;
+    $('res-best').innerHTML = game.newBest ? '<span class="newbest">New best race!</span>' : `Best race: ${fmt(game.bestTime)}`;
+    showOverlay('results');
+    $('btn-again').focus();
+  }
+  $('btn-start').addEventListener('click', startCountdown);
+  $('btn-again').addEventListener('click', startCountdown);
+
+  if (matchMedia('(pointer: coarse)').matches) {
+    $('touch-left').hidden = false; $('touch-right').hidden = false;
+    document.querySelectorAll('.touch button').forEach((b) => {
+      const k = b.dataset.k;
+      const on = (e) => { e.preventDefault(); touch[k] = true; b.classList.add('on'); };
+      const off = () => { touch[k] = false; b.classList.remove('on'); };
+      b.addEventListener('pointerdown', on);
+      b.addEventListener('pointerup', off);
+      b.addEventListener('pointercancel', off);
+      b.addEventListener('pointerleave', off);
+    });
+  }
+
+  function updateHud() {
+    $('hud-lap').textContent = `${Math.min(player.lap, TOTAL_LAPS)}/${TOTAL_LAPS}`;
+    $('hud-pos').textContent = ordinal(game.position);
+    $('hud-time').textContent = fmt(game.raceTime);
+    $('hud-best').textContent = fmt(game.bestTime);
+    $('hud-kmh').textContent = Math.round(Math.abs(player.speed) * KMH);
+    const banner = $('banner');
+    if (game.phase === 'countdown') { banner.hidden = false; banner.textContent = Math.ceil(game.countdown); }
+    else if (game.phase === 'racing' && game.goFlash > 0) { banner.hidden = false; banner.textContent = 'GO!'; }
+    else banner.hidden = true;
+  }
+
+  // ---------- rendering ----------
+  const canvas = $('game');
+  const ctx = canvas.getContext('2d');
+  const cam = { x: 0, y: 0, zoom: 1 };
+  let W = 0, H = 0, DPR = 1;
+  function resize() {
+    DPR = Math.min(2, devicePixelRatio || 1);
+    W = innerWidth; H = innerHeight;
+    canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+  }
+  addEventListener('resize', resize);
+  resize();
+
+  function tracePath() {
+    ctx.beginPath();
+    ctx.moveTo(track.xs[0], track.ys[0]);
+    for (let i = 1; i < N; i++) ctx.lineTo(track.xs[i], track.ys[i]);
+    ctx.closePath();
+  }
+
+  function drawCar(c) {
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.rotate(c.angle);
+    ctx.fillStyle = 'rgba(0,0,0,.3)';
+    ctx.beginPath(); ctx.roundRect(-20, -9, 44, 24, 7); ctx.fill();
+    ctx.fillStyle = '#16181c';
+    for (const [x, y] of [[-14, -13], [10, -13], [-14, 9], [10, 9]]) ctx.fillRect(x, y, 10, 4);
+    ctx.fillStyle = c.color;
+    ctx.beginPath(); ctx.roundRect(-22, -11, 44, 22, 7); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.85)';
+    ctx.fillRect(-22, -2, 44, 4);
+    ctx.fillStyle = '#1e2a38';
+    ctx.beginPath(); ctx.roundRect(2, -8, 9, 16, 3); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(-15, -7, 6, 14, 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawWorld() {
+    const sp = Math.abs(player.speed) / MAX_SPEED;
+    const targetZoom = clamp(Math.min(W, H) / 760, 0.55, 1.5) * (1 - 0.18 * sp);
+    cam.zoom += (targetZoom - cam.zoom) * 0.05;
+    const lead = player.speed * 0.45;
+    cam.x += (player.x + Math.cos(player.angle) * lead - cam.x) * 0.08;
+    cam.y += (player.y + Math.sin(player.angle) * lead - cam.y) * 0.08;
+
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.fillStyle = '#5f9a4c';
+    ctx.fillRect(0, 0, W, H);
+
+    const z = cam.zoom;
+    ctx.setTransform(DPR * z, 0, 0, DPR * z, DPR * (W / 2 - cam.x * z), DPR * (H / 2 - cam.y * z));
+    const vx0 = cam.x - W / 2 / z, vx1 = cam.x + W / 2 / z, vy0 = cam.y - H / 2 / z, vy1 = cam.y + H / 2 / z;
+
+    // mowing stripes
+    ctx.fillStyle = '#679f53';
+    const SW = 140;
+    for (let x = Math.floor(vx0 / (SW * 2)) * SW * 2; x < vx1; x += SW * 2) ctx.fillRect(x, vy0, SW, vy1 - vy0);
+
+    ctx.lineJoin = 'round'; ctx.lineCap = 'butt';
+    tracePath();
+    ctx.strokeStyle = '#f4f1ea'; ctx.lineWidth = ROAD_HW * 2 + 22; ctx.setLineDash([]); ctx.stroke();
+    ctx.strokeStyle = '#d62828'; ctx.setLineDash([28, 28]); ctx.stroke();
+    ctx.strokeStyle = '#4b4e55'; ctx.lineWidth = ROAD_HW * 2; ctx.setLineDash([]); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,.45)'; ctx.lineWidth = 4; ctx.setLineDash([40, 40]); ctx.stroke();
+    ctx.setLineDash([]);
+
+    // start/finish line
+    ctx.save();
+    ctx.translate(track.xs[0], track.ys[0]);
+    ctx.rotate(track.ang[0]);
+    const sq = 12;
+    for (let r = 0; r < 2; r++) for (let k = 0; k < (ROAD_HW * 2) / sq; k++) {
+      ctx.fillStyle = (r + k) % 2 ? '#111' : '#fff';
+      ctx.fillRect(-sq + r * sq, -ROAD_HW + k * sq, sq, sq);
+    }
+    ctx.restore();
+
+    // skid marks
+    ctx.fillStyle = 'rgba(20,20,22,.22)';
+    for (const s of skids) {
+      if (s.x < vx0 - 30 || s.x > vx1 + 30 || s.y < vy0 - 30 || s.y > vy1 + 30) continue;
+      ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(s.a);
+      ctx.fillRect(-14, -12, 6, 4); ctx.fillRect(-14, 8, 6, 4);
+      ctx.restore();
+    }
+
+    for (const c of cars) drawCar(c);
+
+    // trees on top of everything so cars can pass "under" the canopy edge
+    for (const t of trees) {
+      if (t.x < vx0 - 60 || t.x > vx1 + 60 || t.y < vy0 - 60 || t.y > vy1 + 60) continue;
+      ctx.fillStyle = 'rgba(0,0,0,.22)';
+      ctx.beginPath(); ctx.arc(t.x + 8, t.y + 10, t.r, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = t.shade > 0.5 ? '#2f6b34' : '#3b7a3a';
+      ctx.beginPath(); ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,.08)';
+      ctx.beginPath(); ctx.arc(t.x - t.r * 0.3, t.y - t.r * 0.3, t.r * 0.5, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  function drawMinimap() {
+    const size = Math.min(190, Math.min(W, H) * 0.28), pad = 16;
+    const b = track.bounds, bw = b.maxX - b.minX, bh = b.maxY - b.minY;
+    const s = (size - 20) / Math.max(bw, bh);
+    const ox = W - pad - size + (size - bw * s) / 2, oy = H - pad - size + (size - bh * s) / 2;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.fillStyle = 'rgba(18,20,26,.6)';
+    ctx.beginPath(); ctx.roundRect(W - pad - size, H - pad - size, size, size, 10); ctx.fill();
+    ctx.beginPath();
+    for (let i = 0; i <= N; i++) {
+      const k = i % N, x = ox + (track.xs[k] - b.minX) * s, y = oy + (track.ys[k] - b.minY) * s;
+      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,.7)'; ctx.lineWidth = 3; ctx.stroke();
+    for (const c of cars) {
+      ctx.fillStyle = c.color;
+      ctx.beginPath(); ctx.arc(ox + (c.x - b.minX) * s, oy + (c.y - b.minY) * s, c.isPlayer ? 5 : 4, 0, Math.PI * 2); ctx.fill();
+      if (c.isPlayer) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke(); }
+    }
+  }
+
+  function render() {
+    drawWorld();
+    drawMinimap();
+    updateHud();
+  }
+
+  // ---------- loop ----------
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min((now - last) / 1000, 1 / 30);
+    last = now;
+    if (!MANUAL) step(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- test hooks ----------
+  window.__race = {
+    state: () => ({
+      phase: game.phase, lap: player.lap, totalLaps: TOTAL_LAPS, speed: player.speed, x: player.x, y: player.y,
+      angle: player.angle, offroad: player.offroad, position: game.position, raceTime: game.raceTime, bestTime: game.bestTime,
+      ai: cars.filter((c) => !c.isPlayer).map((c) => ({ x: c.x, y: c.y, lap: c.lap })),
+    }),
+    step: (dt, frames = 1) => { for (let i = 0; i < frames; i++) step(dt); render(); },
+    setInput: (inp) => { override = { up: !!inp.up, down: !!inp.down, left: !!inp.left, right: !!inp.right }; },
+    setAutopilot: (on) => { game.autopilot = !!on; },
+  };
+
+  resetRace();
+  showOverlay('title');
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
