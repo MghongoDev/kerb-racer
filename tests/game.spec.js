@@ -153,3 +153,30 @@ test('driving backwards past the line does not count a lap', async ({ page }) =>
   const s = await state(page);
   expect(s.lap).toBe(1);
 });
+
+// view() -> { heading, sx, sy, w, h }: the player car's heading and position on screen
+// (heading in radians, canvas convention: -PI/2 is straight up)
+const view = (page) => page.evaluate(() => window.__race.view());
+const angleGap = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+
+test('the camera turns with the car, so the car points up the screen at the start', async ({ page }) => {
+  await startRace(page);
+  const v = await view(page);
+  expect(angleGap(v.heading, -Math.PI / 2)).toBeLessThan(0.05);
+});
+
+test('the car stays pointing up, near the bottom middle of the screen, after cornering', async ({ page }) => {
+  await startRace(page);
+  const start = await state(page);
+  await page.evaluate(() => window.__race.setInput({ up: true, right: true }));
+  await step(page, 60);
+  await page.evaluate(() => window.__race.setInput({ up: true }));
+  await step(page, 45);
+  const s = await state(page);
+  const v = await view(page);
+  expect(angleGap(s.angle, start.angle)).toBeGreaterThan(0.3);     // the car really turned in the world
+  expect(angleGap(v.heading, -Math.PI / 2)).toBeLessThan(0.1);     // but still points up on screen
+  expect(Math.abs(v.sx - v.w / 2)).toBeLessThan(v.w * 0.15);
+  expect(v.sy).toBeGreaterThan(v.h * 0.5);
+  expect(v.sy).toBeLessThan(v.h * 0.9);
+});
