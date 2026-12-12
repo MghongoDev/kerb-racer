@@ -171,6 +171,7 @@
     chase: { name: 'Chase', fy: 0.68, zoom: 1, turn: true },
     north: { name: 'North-up', fy: 0.5, zoom: 1, turn: false },
     wide:  { name: 'Wide', fy: 0.6, zoom: 0.5, turn: true },
+    dash:  { name: 'Dashboard', fy: 0.68, zoom: 1, turn: true },  // drawn by drawDash; the top-down camera keeps following
   };
   const VIEW_IDS = Object.keys(VIEWS);
 
@@ -660,6 +661,7 @@
     $('hud-time').textContent = fmt(game.raceTime);
     $('hud-best').textContent = fmt(game.bestTime);
     $('hud-kmh').textContent = Math.round(Math.abs(player.speed) * KMH);
+    $('hud-speed').hidden = game.view === 'dash';
     const banner = $('banner');
     if (game.phase === 'countdown') { banner.hidden = false; banner.textContent = Math.ceil(game.countdown); }
     else if (game.phase === 'racing' && game.goFlash > 0) { banner.hidden = false; banner.textContent = 'GO!'; }
@@ -779,14 +781,15 @@
     }
   }
 
-  function drawMinimap() {
-    const size = Math.min(190, Math.min(W, H) * 0.28), pad = 16;
+  // where the minimap goes: bottom right, unless the dashboard view needs that corner (see minimapBox)
+  function drawMinimap({ size, top }) {
+    const pad = 16;
     const b = track.bounds, bw = b.maxX - b.minX, bh = b.maxY - b.minY;
     const s = (size - 20) / Math.max(bw, bh);
-    const ox = W - pad - size + (size - bw * s) / 2, oy = H - pad - size + (size - bh * s) / 2;
+    const ox = W - pad - size + (size - bw * s) / 2, oy = top + (size - bh * s) / 2;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     ctx.fillStyle = 'rgba(18,20,26,.6)';
-    ctx.beginPath(); ctx.roundRect(W - pad - size, H - pad - size, size, size, 10); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(W - pad - size, top, size, size, 10); ctx.fill();
     ctx.beginPath();
     for (let i = 0; i <= N; i++) {
       const k = i % N, x = ox + (track.xs[k] - b.minX) * s, y = oy + (track.ys[k] - b.minY) * s;
@@ -800,9 +803,243 @@
     }
   }
 
+  // ---------- dashboard view ----------
+  // A view from the driver's seat. The ground is flat, so each piece of track between two samples is a flat
+  // shape: move it into camera space, cut off what is behind the camera, project it, fill it. Trees and cars
+  // are flat pictures that face the camera. Ground is drawn first, far to near, then pictures, far to near.
+  const EYE = 13;              // eye height above the road
+  const NEAR = 4;              // nothing closer than this is drawn
+  const FAR = 3200;            // nor anything further away
+  const KERB_W = 11;
+  const DASH_TOP = 0.76;       // the dashboard covers the screen below this fraction of its height
+  const GEARS = [0, 0.16, 0.3, 0.46, 0.64, 0.82, 1.01];  // top of each gear, as a fraction of top speed
+  const dashStats = { cars: 0, trees: 0 };
+
+  function dashReadout() {
+    const frac = clamp(Math.abs(player.speed) / player.spec.maxSpeed, 0, 1);
+    let gear = 1;
+    while (gear < GEARS.length - 1 && frac >= GEARS[gear]) gear++;
+    const lo = GEARS[gear - 1], hi = GEARS[gear];
+    return { kmh: Math.round(Math.abs(player.speed) * KMH), gear, rpm: clamp(0.25 + 0.75 * (frac - lo) / (hi - lo), 0, 1) };
+  }
+
+  function drawDash() {
+    const g = ctx;
+    g.setTransform(DPR, 0, 0, DPR, 0, 0);
+    const panelTop = H * DASH_TOP;
+    const horizon = H * 0.4;
+    const f = (W / 2) / Math.tan(0.62);               // about 71 degrees across
+    const h = player.angle, fx = Math.cos(h), fyv = Math.sin(h), rx = -Math.sin(h), ry = Math.cos(h);
+    const ex = player.x - fx * 6, ey = player.y - fyv * 6;
+    const toCam = (x, y) => { const dx = x - ex, dy = y - ey; return [dx * rx + dy * ry, dx * fx + dy * fyv]; };
+    const proj = (c, height = 0) => [W / 2 + f * c[0] / c[1], horizon + f * (EYE - height) / c[1]];
+
+    // sky, and hills that slide sideways as you turn
+    const sky = g.createLinearGradient(0, 0, 0, horizon);
+    sky.addColorStop(0, '#3d7fd6'); sky.addColorStop(1, '#a9d1f2');
+    g.fillStyle = sky; g.fillRect(0, 0, W, horizon + 1);
+    g.fillStyle = '#7fa874';
+    g.beginPath(); g.moveTo(0, horizon);
+    for (let x = 0; x <= W; x += 8) {
+      const a = h + Math.atan((x - W / 2) / f);
+      const y = horizon - H * (0.035 + 0.02 * Math.sin(a * 3) + 0.014 * Math.sin(a * 7 + 1) + 0.008 * Math.sin(a * 13));
+      g.lineTo(x, y);
+    }
+    g.lineTo(W, horizon); g.closePath(); g.fill();
+    // grass
+    const grass = g.createLinearGradient(0, horizon, 0, H);
+    grass.addColorStop(0, '#87b073'); grass.addColorStop(0.15, '#5f9a4c'); grass.addColorStop(1, '#4f8a3e');
+    g.fillStyle = grass; g.fillRect(0, horizon, W, H - horizon);
+
+    // keep the part of a flat polygon (camera space) that is in front of the near plane
+    const clipNear = (pts) => {
+      const out = [];
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], b = pts[(i + 1) % pts.length], ain = a[1] >= NEAR, bin = b[1] >= NEAR;
+        if (ain) out.push(a);
+        if (ain !== bin) { const t = (NEAR - a[1]) / (b[1] - a[1]); out.push([a[0] + (b[0] - a[0]) * t, NEAR]); }
+      }
+      return out;
+    };
+    // add a flat polygon to a path. Pieces of one colour share a path, filled once, so no seams show between them.
+    const addFlat = (path, pts) => {
+      const c = clipNear(pts);
+      if (c.length < 3) return;
+      c.forEach((p, i) => { const [sx, sy] = proj(p); i ? path.lineTo(sx, sy) : path.moveTo(sx, sy); });
+      path.closePath();
+    };
+    // the two points `off` either side of track sample i, in camera space
+    const edge = (i, off) => {
+      const a = track.ang[i], x = track.xs[i], y = track.ys[i];
+      return [toCam(x + Math.sin(a) * off, y - Math.cos(a) * off), toCam(x - Math.sin(a) * off, y + Math.cos(a) * off)];
+    };
+
+    // the road pieces in view. The ground is flat and the track never crosses itself, so the order of
+    // pieces does not matter: kerbs go down first, then the road over their inner edge, then the markings.
+    const tanHalf = (W / 2) / f;
+    const red = new Path2D(), white = new Path2D(), road = new Path2D(), dashes = new Path2D(), black = new Path2D(), chk = new Path2D();
+    for (let i = 0; i < N; i++) {
+      const c = toCam(track.xs[i], track.ys[i]);
+      if (c[1] < -ROAD_HW * 2 || c[1] > FAR) continue;
+      if (Math.abs(c[0]) > Math.max(c[1], 0) * tanHalf + ROAD_HW * 3) continue;
+      const j = wrapIdx(i + 1);
+      const [ko0, ko1] = edge(i, ROAD_HW + KERB_W), [kn0, kn1] = edge(j, ROAD_HW + KERB_W);
+      const [r0, r1] = edge(i, ROAD_HW), [n0, n1] = edge(j, ROAD_HW);
+      const kerb = (i >> 1) % 2 ? red : white;
+      addFlat(kerb, [ko0, kn0, n0, r0]);
+      addFlat(kerb, [r1, n1, kn1, ko1]);
+      addFlat(road, [r0, n0, n1, r1]);
+      if (i % 4 < 2) { const [d0, d1] = edge(i, 2), [e0, e1] = edge(j, 2); addFlat(dashes, [d0, e0, e1, d1]); }
+      if (i === 0) {  // start and finish line: two rows of squares
+        const sq = 12, cols = Math.round(ROAD_HW * 2 / sq), a = track.ang[0];
+        const pt = (u, v) => toCam(track.xs[0] + Math.cos(a) * u - Math.sin(a) * v, track.ys[0] + Math.sin(a) * u + Math.cos(a) * v);
+        for (let r = 0; r < 2; r++) for (let k = 0; k < cols; k++) {
+          const along = -sq + r * sq, lat = -ROAD_HW + k * sq;
+          addFlat((r + k) % 2 ? black : chk, [pt(along, lat), pt(along + sq, lat), pt(along + sq, lat + sq), pt(along, lat + sq)]);
+        }
+      }
+    }
+    g.fillStyle = '#d62828'; g.fill(red);
+    g.fillStyle = '#f4f1ea'; g.fill(white);
+    g.fillStyle = '#4b4e55'; g.fill(road);
+    g.fillStyle = 'rgba(255,255,255,.55)'; g.fill(dashes);
+    g.fillStyle = '#fff'; g.fill(chk);
+    g.fillStyle = '#111'; g.fill(black);
+    // haze where the ground meets the sky
+    const haze = g.createLinearGradient(0, horizon, 0, horizon + H * 0.08);
+    haze.addColorStop(0, 'rgba(190,215,235,.75)'); haze.addColorStop(1, 'rgba(190,215,235,0)');
+    g.fillStyle = haze; g.fillRect(0, horizon, W, H * 0.08);
+
+    // trees and other cars, far to near
+    const sprites = [];
+    for (const t of trees) {
+      const c = toCam(t.x, t.y);
+      if (c[1] > NEAR + t.r && c[1] < FAR && Math.abs(c[0]) < c[1] * tanHalf + t.r * 2) sprites.push({ c, tree: t });
+    }
+    for (const car of cars) {
+      if (car === player) continue;
+      const c = toCam(car.x, car.y);
+      if (c[1] > NEAR + 10 && c[1] < FAR && Math.abs(c[0]) < c[1] * tanHalf + 40) sprites.push({ c, car });
+    }
+    sprites.sort((a, b) => b.c[1] - a.c[1]);
+    dashStats.cars = 0; dashStats.trees = 0;
+    for (const sp of sprites) {
+      const [sx, sy] = proj(sp.c), k = f / sp.c[1];   // k: screen pixels per world unit at this distance
+      if (sp.tree) {
+        dashStats.trees++;
+        const r = sp.tree.r * 1.15, trunk = r * 1.1;
+        g.fillStyle = '#5b4030';
+        g.fillRect(sx - r * 0.14 * k, sy - trunk * k, r * 0.28 * k, trunk * k);
+        g.fillStyle = sp.tree.shade > 0.5 ? '#2f6b34' : '#3b7a3a';
+        g.beginPath(); g.ellipse(sx, sy - (trunk + r * 0.7) * k, r * k, r * 1.15 * k, 0, 0, Math.PI * 2); g.fill();
+        g.fillStyle = 'rgba(255,255,255,.08)';
+        g.beginPath(); g.arc(sx - r * 0.3 * k, sy - (trunk + r) * k, r * 0.45 * k, 0, Math.PI * 2); g.fill();
+      } else {
+        dashStats.cars++;
+        drawCarFromBehind(g, sp.car, sx, sy, k);
+      }
+    }
+
+    // bonnet, in your car's colour and shape
+    const sp = player.spec, bw = W * (sp.wid / 11) * 0.42;
+    g.fillStyle = player.color;
+    g.beginPath();
+    g.moveTo(W / 2 - bw, panelTop + 2); g.lineTo(W / 2 - bw * 0.62, panelTop - H * 0.045);
+    g.lineTo(W / 2 + bw * 0.62, panelTop - H * 0.045); g.lineTo(W / 2 + bw, panelTop + 2); g.closePath(); g.fill();
+    g.fillStyle = 'rgba(255,255,255,.85)';
+    g.beginPath();
+    g.moveTo(W / 2 - bw * 0.1, panelTop + 2); g.lineTo(W / 2 - bw * 0.06, panelTop - H * 0.045);
+    g.lineTo(W / 2 + bw * 0.06, panelTop - H * 0.045); g.lineTo(W / 2 + bw * 0.1, panelTop + 2); g.closePath(); g.fill();
+    drawDashboard(g, panelTop);
+  }
+
+  function drawCarFromBehind(g, car, sx, sy, k) {
+    const w = (car.spec.wid * 2 + 6) * k, hgt = 15 * k;
+    g.fillStyle = 'rgba(0,0,0,.3)';
+    g.beginPath(); g.ellipse(sx, sy, w * 0.6, hgt * 0.12, 0, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#16181c';
+    g.fillRect(sx - w * 0.5, sy - hgt * 0.32, w * 0.2, hgt * 0.32);
+    g.fillRect(sx + w * 0.3, sy - hgt * 0.32, w * 0.2, hgt * 0.32);
+    g.fillStyle = car.color;
+    g.beginPath(); g.roundRect(sx - w * 0.46, sy - hgt * 0.85, w * 0.92, hgt * 0.62, Math.max(1, hgt * 0.15)); g.fill();
+    g.fillStyle = '#1e2a38';
+    g.beginPath(); g.roundRect(sx - w * 0.3, sy - hgt * 1.12, w * 0.6, hgt * 0.32, Math.max(1, hgt * 0.1)); g.fill();
+    g.fillStyle = 'rgba(255,255,255,.85)'; g.fillRect(sx - w * 0.05, sy - hgt * 0.85, w * 0.1, hgt * 0.62);
+    g.fillStyle = '#ff2a2a';
+    g.fillRect(sx - w * 0.42, sy - hgt * 0.62, w * 0.14, hgt * 0.12);
+    g.fillRect(sx + w * 0.28, sy - hgt * 0.62, w * 0.14, hgt * 0.12);
+    if (car.spec.len > 24) { g.fillStyle = '#16181c'; g.fillRect(sx - w * 0.5, sy - hgt * 1.05, w, hgt * 0.1); }  // the Speedster's wing
+  }
+
+  function drawDashboard(g, top) {
+    const m = Math.min(W, H), ro = dashReadout();
+    // panel
+    g.fillStyle = '#1c1e24';
+    g.beginPath(); g.moveTo(0, top + H * 0.03);
+    g.quadraticCurveTo(W / 2, top - H * 0.035, W, top + H * 0.03);
+    g.lineTo(W, H); g.lineTo(0, H); g.closePath(); g.fill();
+    g.strokeStyle = '#2d3039'; g.lineWidth = 3; g.stroke();
+
+    // steering wheel, turning with your steering
+    const wr = Math.min(m * 0.3, W * 0.21), wx = W / 2, wy = H + wr * 0.28;
+    g.save(); g.translate(wx, wy); g.rotate(player.steer * 1.1);
+    g.strokeStyle = '#0d0e11'; g.lineWidth = wr * 0.16;
+    g.beginPath(); g.arc(0, 0, wr, 0, Math.PI * 2); g.stroke();
+    g.lineWidth = wr * 0.12;
+    g.beginPath(); g.moveTo(-wr, 0); g.lineTo(wr, 0); g.moveTo(0, 0); g.lineTo(0, wr); g.stroke();
+    g.fillStyle = '#0d0e11'; g.beginPath(); g.arc(0, 0, wr * 0.24, 0, Math.PI * 2); g.fill();
+    g.fillStyle = 'rgba(255,255,255,.75)'; g.fillRect(-wr * 0.04, -wr * 1.08, wr * 0.08, wr * 0.16);  // top marker
+    g.restore();
+
+    // speedometer
+    const sr = Math.min(m * 0.12, (H - top) * 0.4), sy = top + (H - top) * 0.5;
+    const sx = Math.max(W / 2 - wr * 1.2 - sr, sr + 10);
+    const a0 = Math.PI * 0.75, a1 = Math.PI * 2.25;
+    const topKmh = Math.ceil(player.spec.maxSpeed * KMH / 20) * 20;
+    g.fillStyle = '#0f1014'; g.beginPath(); g.arc(sx, sy, sr, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = '#c9c4ba'; g.lineWidth = 1.5;
+    for (let v = 0; v <= topKmh; v += 20) {
+      const a = a0 + (a1 - a0) * v / topKmh, inner = v % 40 ? 0.84 : 0.76;
+      g.beginPath(); g.moveTo(sx + Math.cos(a) * sr * inner, sy + Math.sin(a) * sr * inner);
+      g.lineTo(sx + Math.cos(a) * sr * 0.93, sy + Math.sin(a) * sr * 0.93); g.stroke();
+    }
+    const na = a0 + (a1 - a0) * clamp(ro.kmh / topKmh, 0, 1);
+    g.strokeStyle = '#fb5607'; g.lineWidth = 3; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(sx, sy); g.lineTo(sx + Math.cos(na) * sr * 0.86, sy + Math.sin(na) * sr * 0.86); g.stroke();
+    g.lineCap = 'butt';
+    g.fillStyle = '#f4f1ea'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = `800 ${Math.round(sr * 0.42)}px system-ui, sans-serif`;
+    g.fillText(ro.kmh, sx, sy + sr * 0.42);
+    g.font = `600 ${Math.round(sr * 0.16)}px system-ui, sans-serif`;
+    g.fillStyle = '#9a968e'; g.fillText('KM/H', sx, sy + sr * 0.72);
+
+    // rev bar and gear
+    const map = minimapBox(), right = map.top > H / 2 ? W - 26 - map.size : W - 10;  // keep clear of the minimap
+    const bw = sr * 2.3, bh = sr * 0.32, bx = Math.min(W / 2 + wr * 1.2, right - bw), by = sy - sr * 0.75, segs = 14;
+    for (let i = 0; i < segs; i++) {
+      const lit = i < Math.round(ro.rpm * segs);
+      g.fillStyle = lit ? (i >= segs - 2 ? '#ff3b30' : i >= segs - 5 ? '#ffbe0b' : '#3ddc84') : '#2a2d35';
+      g.fillRect(bx + i * bw / segs, by, bw / segs - 2, bh);
+    }
+    g.fillStyle = '#0f1014'; g.beginPath(); g.roundRect(bx, by + bh + sr * 0.18, sr * 0.9, sr * 0.9, 6); g.fill();
+    g.fillStyle = '#f4f1ea'; g.font = `800 ${Math.round(sr * 0.62)}px system-ui, sans-serif`;
+    g.fillText(player.speed < -1 ? 'R' : ro.gear, bx + sr * 0.45, by + bh + sr * 0.64);
+    g.fillStyle = '#9a968e'; g.font = `600 ${Math.round(sr * 0.16)}px system-ui, sans-serif`; g.textAlign = 'left';
+    g.fillText('GEAR', bx + sr * 1.05, by + bh + sr * 0.64);
+    g.textAlign = 'start'; g.textBaseline = 'alphabetic';
+  }
+
+  // the dashboard view puts the minimap inside the dashboard on wide screens, and under the HUD on tall ones
+  function minimapBox() {
+    let size = Math.min(190, Math.min(W, H) * 0.28);
+    if (game.view !== 'dash') return { size, top: H - 16 - size };
+    if (W >= H) { size = Math.min(size, H * (1 - DASH_TOP) - 24); return { size, top: H - 16 - size }; }
+    return { size, top: 124 };
+  }
+
   function render() {
-    drawWorld();
-    drawMinimap();
+    if (game.view === 'dash') drawDash(); else drawWorld();
+    drawMinimap(minimapBox());
     updateHud();
   }
 
@@ -828,6 +1065,8 @@
     setAutopilot: (on) => { game.autopilot = !!on; },
     selectCar: (id) => { setCar(id); renderSelect(); },
     setView: (id) => setView(id),
+    dash: () => ({ ...dashReadout(), ...dashStats }),
+    render: () => render(),
     pause: () => pause(),
     resume: () => resume(),
     view: () => {

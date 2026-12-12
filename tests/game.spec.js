@@ -434,3 +434,73 @@ test('wide view zooms out to show more of the track', async ({ page }) => {
   await step(page, 180);
   expect((await view(page)).zoom).toBeLessThan(chase * 0.7);
 });
+
+// ---------- dashboard view ----------
+// dash() -> { kmh, gear, rpm, cars, trees }: what the dashboard shows, and how many cars and trees it drew last frame
+const dash = (page) => page.evaluate(() => window.__race.dash());
+const pixel = (page, fx, fy) => page.evaluate(([fx, fy]) => {
+  const c = document.querySelector('canvas#game');
+  const d = c.getContext('2d').getImageData(Math.floor(c.width * fx), Math.floor(c.height * fy), 1, 1).data;
+  return { r: d[0], g: d[1], b: d[2] };
+}, [fx, fy]);
+
+async function toDashView(page) {
+  for (let i = 0; i < 4 && (await state(page)).view !== 'dash'; i++) await page.keyboard.press('c');
+  expect((await state(page)).view).toBe('dash');
+}
+
+test('dashboard view: sky at the top, the dashboard at the bottom', async ({ page }) => {
+  await toDashView(page);
+  await startRace(page);
+  const sky = await pixel(page, 0.5, 0.03);
+  expect(sky.b).toBeGreaterThan(sky.r + 30);           // blue sky
+  const panel = await pixel(page, 0.03, 0.97);
+  expect(Math.max(panel.r, panel.g, panel.b)).toBeLessThan(70);   // dark dashboard
+  const road = await pixel(page, 0.5, 0.6);
+  expect(Math.abs(road.r - road.b)).toBeLessThan(25);  // grey tarmac straight ahead
+});
+
+test('dashboard view: the rivals on the grid are visible ahead', async ({ page }) => {
+  await toDashView(page);
+  await startRace(page);
+  const d = await dash(page);
+  expect(d.cars).toBeGreaterThanOrEqual(2);
+  expect(d.trees).toBeGreaterThan(0);
+});
+
+test('dashboard view: the speedometer matches the car and the gears go up', async ({ page }) => {
+  await toDashView(page);
+  await startRace(page);
+  expect((await dash(page)).gear).toBe(1);
+  await page.evaluate(() => window.__race.setInput({ up: true }));
+  await step(page, 120);
+  const s = await state(page);
+  const d = await dash(page);
+  expect(d.kmh).toBe(Math.round(s.speed * 0.4));
+  expect(d.gear).toBeGreaterThan(1);
+  expect(d.rpm).toBeGreaterThan(0);
+  expect(d.rpm).toBeLessThanOrEqual(1);
+});
+
+test('dashboard view hides the corner speed readout; other views show it', async ({ page }) => {
+  await startRace(page);
+  await expect(page.locator('#hud-speed')).toBeVisible();
+  await toDashView(page);
+  await step(page, 1);
+  await expect(page.locator('#hud-speed')).toBeHidden();
+  await expect(page.locator('#hud-time')).toBeVisible();
+  await page.keyboard.press('c');
+  await step(page, 1);
+  await expect(page.locator('#hud-speed')).toBeVisible();
+});
+
+test('dashboard view: a full lap on autopilot draws without errors', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await toDashView(page);
+  await startRace(page);
+  await page.evaluate(() => window.__race.setAutopilot(true));
+  for (let i = 0; i < 45; i++) await step(page, 60);
+  expect((await state(page)).lap).toBeGreaterThanOrEqual(2);
+  expect(errors).toEqual([]);
+});
