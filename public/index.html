@@ -43,6 +43,13 @@
   .touch button.on { background: rgba(251,86,7,.7); }
   #touch-left { left: 18px; bottom: 70px; }
   #touch-right { right: 18px; bottom: 230px; }
+  .card .stack { display: flex; flex-direction: column; align-items: stretch; gap: 10px; margin-top: 16px; }
+  .card .stack button.go { margin-top: 0; }
+  button.go.quiet { background: #2b2f38; }
+  .tbtn { position: fixed; top: 16px; width: 52px; height: 52px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35);
+    background: rgba(20,22,28,.5); color: #fff; font-size: 22px; touch-action: none; }
+  .tbtn[hidden] { display: none; }
+  #touch-pause { left: 50%; transform: translateX(-50%); }
 </style>
 </head>
 <body>
@@ -77,6 +84,20 @@
     <button class="go" id="btn-again">Race again <small>(Enter)</small></button>
   </div>
 </div>
+
+<div class="overlay" id="pause" hidden>
+  <div class="card">
+    <h2>Paused</h2>
+    <p><kbd>P</kbd> or <kbd>Esc</kbd> to resume</p>
+    <div class="stack">
+      <button class="go" id="btn-resume">Resume</button>
+      <button class="go quiet" id="btn-restart">Restart race</button>
+      <button class="go quiet" id="btn-quit">Quit to title</button>
+    </div>
+  </div>
+</div>
+
+<button class="tbtn" id="touch-pause" hidden aria-label="Pause">⏸</button>
 
 <div class="touch" id="touch-left" hidden>
   <button data-k="left" aria-label="Steer left">◀</button>
@@ -220,7 +241,7 @@
   }
 
   // ---------- game state ----------
-  const game = { phase: 'title', countdown: 0, raceTime: 0, goFlash: 0, autopilot: false, position: 4, bestTime: null, newBest: false };
+  const game = { phase: 'title', paused: false, countdown: 0, raceTime: 0, goFlash: 0, autopilot: false, position: 4, bestTime: null, newBest: false };
   const stored = Number(localStorage.getItem(BEST_KEY));
   game.bestTime = stored > 0 ? stored : null;
   const skids = [];
@@ -239,6 +260,7 @@
   }
 
   function startCountdown() {
+    game.paused = false;
     resetRace();
     game.phase = 'countdown';
     game.countdown = 3;
@@ -257,10 +279,36 @@
     if (e.code === 'Enter' || e.code === 'NumpadEnter') {
       if (game.phase === 'title' || game.phase === 'finished') { e.preventDefault(); startCountdown(); }
     }
-    if (e.code === 'Escape' && game.phase !== 'title') { resetRace(); game.phase = 'title'; showOverlay('title'); }
+    if (e.code === 'KeyP' && canPause()) { e.preventDefault(); game.paused ? resume() : pause(); return; }
+    if (e.code === 'Escape') {
+      if (game.paused) resume();
+      else if (canPause()) pause();
+      else if (game.phase === 'finished') quitToTitle();
+    }
   });
   addEventListener('keyup', (e) => { const k = KEYMAP[e.code]; if (k) keys[k] = false; });
   addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && canPause() && !game.paused) pause(); });
+
+  // ---------- pause ----------
+  const canPause = () => game.phase === 'countdown' || game.phase === 'racing';
+  function pause() {
+    if (!canPause()) return;
+    game.paused = true;
+    for (const k in keys) keys[k] = false;
+    showOverlay('pause');
+    $('btn-resume').focus();
+  }
+  function resume() {
+    game.paused = false;
+    showOverlay(null);
+  }
+  function quitToTitle() {
+    game.paused = false;
+    resetRace();
+    game.phase = 'title';
+    showOverlay('title');
+  }
 
   function playerInput() {
     if (game.autopilot) return aiInput(player, 0.97);
@@ -382,6 +430,7 @@
   }
 
   function step(dt) {
+    if (game.paused) return;
     updateCamera(dt);
     if (game.phase === 'countdown') {
       game.countdown -= dt;
@@ -425,6 +474,7 @@
   function showOverlay(which) {
     $('title').hidden = which !== 'title';
     $('results').hidden = which !== 'results';
+    $('pause').hidden = which !== 'pause';
     $('title-best').textContent = game.bestTime ? `Best race: ${fmt(game.bestTime)}` : '';
   }
   function showResults() {
@@ -437,9 +487,13 @@
   }
   $('btn-start').addEventListener('click', startCountdown);
   $('btn-again').addEventListener('click', startCountdown);
+  $('btn-resume').addEventListener('click', resume);
+  $('btn-restart').addEventListener('click', startCountdown);
+  $('btn-quit').addEventListener('click', quitToTitle);
+  $('touch-pause').addEventListener('click', () => (game.paused ? resume() : pause()));
 
   if (matchMedia('(pointer: coarse)').matches) {
-    $('touch-left').hidden = false; $('touch-right').hidden = false;
+    $('touch-left').hidden = false; $('touch-right').hidden = false; $('touch-pause').hidden = false;
     document.querySelectorAll('.touch button').forEach((b) => {
       const k = b.dataset.k;
       const on = (e) => { e.preventDefault(); touch[k] = true; b.classList.add('on'); };
@@ -604,13 +658,15 @@
   // ---------- test hooks ----------
   window.__race = {
     state: () => ({
-      phase: game.phase, lap: player.lap, totalLaps: TOTAL_LAPS, speed: player.speed, x: player.x, y: player.y,
+      phase: game.phase, paused: game.paused, lap: player.lap, totalLaps: TOTAL_LAPS, speed: player.speed, x: player.x, y: player.y,
       angle: player.angle, offroad: player.offroad, position: game.position, raceTime: game.raceTime, bestTime: game.bestTime,
       ai: cars.filter((c) => !c.isPlayer).map((c) => ({ x: c.x, y: c.y, lap: c.lap })),
     }),
     step: (dt, frames = 1) => { for (let i = 0; i < frames; i++) step(dt); render(); },
     setInput: (inp) => { override = { up: !!inp.up, down: !!inp.down, left: !!inp.left, right: !!inp.right }; },
     setAutopilot: (on) => { game.autopilot = !!on; },
+    pause: () => pause(),
+    resume: () => resume(),
     view: () => {
       const dx = player.x - cam.x, dy = player.y - cam.y, c = Math.cos(cam.rot), s = Math.sin(cam.rot);
       return {

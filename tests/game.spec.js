@@ -180,3 +180,95 @@ test('the car stays pointing up, near the bottom middle of the screen, after cor
   expect(v.sy).toBeGreaterThan(v.h * 0.5);
   expect(v.sy).toBeLessThan(v.h * 0.9);
 });
+
+// ---------- pause ----------
+async function hideTab(page) {
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+}
+
+test('P pauses mid-race: the cars and the clock stop, and P again resumes', async ({ page }) => {
+  await startRace(page);
+  await page.evaluate(() => window.__race.setInput({ up: true }));
+  await step(page, 60);
+  await page.keyboard.press('p');
+  const paused = await state(page);
+  expect(paused.paused).toBe(true);
+  expect(paused.phase).toBe('racing');
+  await expect(page.locator('#pause')).toBeVisible();
+  await step(page, 120);
+  const later = await state(page);
+  expect(later.x).toBe(paused.x);
+  expect(later.raceTime).toBe(paused.raceTime);
+  expect(later.ai).toEqual(paused.ai);
+
+  await page.keyboard.press('p');
+  expect((await state(page)).paused).toBe(false);
+  await expect(page.locator('#pause')).toBeHidden();
+  await step(page, 30);
+  const resumed = await state(page);
+  expect(resumed.raceTime).toBeGreaterThan(paused.raceTime);
+  expect(resumed.x).not.toBe(paused.x);
+});
+
+test('the countdown can be paused too', async ({ page }) => {
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('p');
+  await step(page, 60 * 5);
+  const s = await state(page);
+  expect(s.phase).toBe('countdown');
+  expect(s.paused).toBe(true);
+});
+
+test('Esc opens the pause menu instead of quitting; Resume continues the race', async ({ page }) => {
+  await startRace(page);
+  await page.keyboard.press('Escape');
+  let s = await state(page);
+  expect(s.phase).toBe('racing');
+  expect(s.paused).toBe(true);
+  await page.locator('#btn-resume').click();
+  s = await state(page);
+  expect(s.paused).toBe(false);
+  expect(s.phase).toBe('racing');
+});
+
+test('Restart race from the pause menu starts a fresh countdown', async ({ page }) => {
+  await startRace(page);
+  await page.evaluate(() => window.__race.setInput({ up: true }));
+  await step(page, 120);
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => window.__race.setInput({}));
+  await page.locator('#btn-restart').click();
+  const s = await state(page);
+  expect(s.paused).toBe(false);
+  expect(s.phase).toBe('countdown');
+  expect(s.raceTime).toBe(0);
+  expect(s.speed).toBe(0);
+});
+
+test('Quit to title from the pause menu goes back to the title screen', async ({ page }) => {
+  await startRace(page);
+  await page.keyboard.press('Escape');
+  await page.locator('#btn-quit').click();
+  const s = await state(page);
+  expect(s.paused).toBe(false);
+  expect(s.phase).toBe('title');
+  await expect(page.locator('#title')).toBeVisible();
+});
+
+test('switching tabs pauses the race', async ({ page }) => {
+  await startRace(page);
+  await hideTab(page);
+  expect((await state(page)).paused).toBe(true);
+});
+
+test('pause does nothing on the title screen', async ({ page }) => {
+  await page.keyboard.press('p');
+  await hideTab(page);
+  const s = await state(page);
+  expect(s.paused).toBe(false);
+  await expect(page.locator('#pause')).toBeHidden();
+});
