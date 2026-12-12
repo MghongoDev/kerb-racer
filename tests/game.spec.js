@@ -391,3 +391,46 @@ test('best times are kept per car, and the old best moves to Balanced', async ({
   expect(saved.speedster).toBeCloseTo(s.raceTime, 2);
   expect(saved.balanced).toBe(99.5);
 });
+
+// ---------- camera views ----------
+// state().view is the current view; state().views lists them in the order C cycles through
+test('C cycles through the views and wraps back to the chase view', async ({ page }) => {
+  const s = await state(page);
+  expect(s.view).toBe('chase');
+  expect(s.views.slice(0, 3)).toEqual(['chase', 'north', 'wide']);
+  const seen = [];
+  for (let i = 0; i < s.views.length; i++) { await page.keyboard.press('c'); seen.push((await state(page)).view); }
+  expect(seen).toEqual([...s.views.slice(1), 'chase']);
+});
+
+test('views switch mid-race and the choice is remembered', async ({ page }) => {
+  await startRace(page);
+  await page.keyboard.press('c');
+  expect((await state(page)).view).toBe('north');
+  await page.reload();
+  expect((await state(page)).view).toBe('north');
+});
+
+test('north-up: the camera stays still, so the car turns on screen and sits in the middle', async ({ page }) => {
+  await page.keyboard.press('c');
+  await startRace(page);
+  await page.evaluate(() => window.__race.setInput({ up: true, right: true }));
+  await step(page, 60);
+  await page.evaluate(() => window.__race.setInput({ up: true }));
+  await step(page, 45);
+  const s = await state(page);
+  const v = await view(page);
+  expect(angleGap(v.heading, s.angle)).toBeLessThan(0.05);
+  expect(Math.abs(v.sx - v.w / 2)).toBeLessThan(v.w * 0.1);
+  expect(Math.abs(v.sy - v.h / 2)).toBeLessThan(v.h * 0.1);
+});
+
+test('wide view zooms out to show more of the track', async ({ page }) => {
+  await step(page, 120);
+  const chase = (await view(page)).zoom;
+  await page.keyboard.press('c');
+  await page.keyboard.press('c');
+  expect((await state(page)).view).toBe('wide');
+  await step(page, 180);
+  expect((await view(page)).zoom).toBeLessThan(chase * 0.7);
+});

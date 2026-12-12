@@ -46,10 +46,14 @@
   .card .stack { display: flex; flex-direction: column; align-items: stretch; gap: 10px; margin-top: 16px; }
   .card .stack button.go { margin-top: 0; }
   button.go.quiet { background: #2b2f38; }
-  .tbtn { position: fixed; top: 16px; width: 52px; height: 52px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35);
+  .tbtn { position: fixed; top: 80px; width: 52px; height: 52px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35);
     background: rgba(20,22,28,.5); color: #fff; font-size: 22px; touch-action: none; }
   .tbtn[hidden] { display: none; }
-  #touch-pause { left: 50%; transform: translateX(-50%); }
+  #touch-pause { left: calc(50% - 60px); }
+  #touch-view { left: calc(50% + 8px); }
+  #toast { position: fixed; top: 142px; left: 50%; transform: translateX(-50%); padding: 6px 14px; border-radius: 8px;
+    background: var(--panel); font-weight: 700; pointer-events: none; transition: opacity .3s; }
+  #toast.off { opacity: 0; }
   #select .card { max-width: min(96vw, 760px); }
   .cars { display: flex; gap: 12px; margin-top: 14px; }
   .car { flex: 1; min-width: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; padding: 12px;
@@ -130,6 +134,8 @@
 </div>
 
 <button class="tbtn" id="touch-pause" hidden aria-label="Pause">⏸</button>
+<button class="tbtn" id="touch-view" hidden aria-label="Change camera view">🎥</button>
+<div id="toast" class="off"></div>
 
 <div class="touch" id="touch-left" hidden>
   <button data-k="left" aria-label="Steer left">◀</button>
@@ -156,6 +162,17 @@
   const OLD_BEST_KEY = 'racer.bestTime';   // one best time from before there was a choice of car
   const BEST_KEY = (car) => `racer.best.${car}`;
   const CAR_KEY = 'racer.car';
+  const VIEW_KEY = 'racer.view';
+
+  // camera views, in the order C cycles through them.
+  // fy: where the player's car sits, as a fraction of the screen height. zoom: multiplies the normal zoom.
+  // turn: the camera turns with the car, so the car points up the screen.
+  const VIEWS = {
+    chase: { name: 'Chase', fy: 0.68, zoom: 1, turn: true },
+    north: { name: 'North-up', fy: 0.5, zoom: 1, turn: false },
+    wide:  { name: 'Wide', fy: 0.6, zoom: 0.5, turn: true },
+  };
+  const VIEW_IDS = Object.keys(VIEWS);
 
   // the cars you can pick. gripLoss: how much steering fades at top speed.
   // len and wid are the half length and half width of the body, for drawing.
@@ -308,6 +325,14 @@
     game.bestTime = bests[id];
   }
   setCar(store.get(CAR_KEY) || 'balanced');
+  game.view = VIEWS[store.get(VIEW_KEY)] ? store.get(VIEW_KEY) : 'chase';
+  function setView(id) {
+    if (!VIEWS[id]) return;
+    game.view = id;
+    store.set(VIEW_KEY, id);
+    toast(`View: ${VIEWS[id].name}`);
+  }
+  const nextView = () => setView(VIEW_IDS[(VIEW_IDS.indexOf(game.view) + 1) % VIEW_IDS.length]);
   const skids = [];
 
   function resetRace() {
@@ -320,7 +345,8 @@
     game.position = 4;
     game.newBest = false;
     skids.length = 0;
-    cam.x = player.x; cam.y = player.y; cam.rot = -player.angle - Math.PI / 2;
+    cam.x = player.x; cam.y = player.y; cam.rot = VIEWS[game.view].turn ? -player.angle - Math.PI / 2 : 0;
+    cam.fy = VIEWS[game.view].fy;
   }
 
   function showSelect() {
@@ -362,6 +388,7 @@
       if (game.phase === 'title') { e.preventDefault(); showSelect(); }
       else if (game.phase === 'finished') { e.preventDefault(); startCountdown(); }
     }
+    if (e.code === 'KeyC' && !e.ctrlKey && !e.metaKey) { nextView(); return; }
     if (e.code === 'KeyP' && canPause()) { e.preventDefault(); game.paused ? resume() : pause(); return; }
     if (e.code === 'Escape') {
       if (game.paused) resume();
@@ -501,15 +528,19 @@
     return order.indexOf(player) + 1;
   }
 
-  // the camera follows the car and turns with it, so the car always points up the screen
+  // the camera follows the car. In the turning views it turns with the car, so the car points up the screen;
+  // north-up keeps the world still and lets the car turn.
   function updateCamera(dt) {
+    const v = VIEWS[game.view];
     const k = 1 - Math.exp(-dt * 9);
     cam.x += (player.x - cam.x) * k;
     cam.y += (player.y - cam.y) * k;
-    cam.rot += wrapAngle(-player.angle - Math.PI / 2 - cam.rot) * (1 - Math.exp(-dt * 14));
+    const targetRot = v.turn ? -player.angle - Math.PI / 2 : 0;
+    cam.rot += wrapAngle(targetRot - cam.rot) * (1 - Math.exp(-dt * 14));
     cam.rot = wrapAngle(cam.rot);
+    cam.fy += (v.fy - cam.fy) * (1 - Math.exp(-dt * 6));
     const sp = Math.abs(player.speed) / player.spec.maxSpeed;
-    const targetZoom = clamp(Math.min(W, H) / 760, 0.55, 1.5) * (1 - 0.18 * sp);
+    const targetZoom = clamp(Math.min(W, H) / 760, 0.55, 1.5) * (1 - 0.18 * sp) * v.zoom;
     cam.zoom += (targetZoom - cam.zoom) * (1 - Math.exp(-dt * 3));
   }
 
@@ -600,9 +631,18 @@
   $('btn-restart').addEventListener('click', startCountdown);
   $('btn-quit').addEventListener('click', quitToTitle);
   $('touch-pause').addEventListener('click', () => (game.paused ? resume() : pause()));
+  $('touch-view').addEventListener('click', nextView);
+  let toastTimer = 0;
+  function toast(text) {
+    const el = $('toast');
+    el.textContent = text;
+    el.classList.remove('off');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add('off'), 1200);
+  }
 
   if (matchMedia('(pointer: coarse)').matches) {
-    $('touch-left').hidden = false; $('touch-right').hidden = false; $('touch-pause').hidden = false;
+    $('touch-left').hidden = false; $('touch-right').hidden = false; $('touch-pause').hidden = false; $('touch-view').hidden = false;
     document.querySelectorAll('.touch button').forEach((b) => {
       const k = b.dataset.k;
       const on = (e) => { e.preventDefault(); touch[k] = true; b.classList.add('on'); };
@@ -629,8 +669,7 @@
   // ---------- rendering ----------
   const canvas = $('game');
   const ctx = canvas.getContext('2d');
-  const cam = { x: 0, y: 0, zoom: 1, rot: 0 };
-  const CAM_Y = 0.68;  // the player's car sits at this fraction of the screen height
+  const cam = { x: 0, y: 0, zoom: 1, rot: 0, fy: 0.68 };  // fy: the player's car sits at this fraction of the screen height
   let W = 0, H = 0, DPR = 1;
   function resize() {
     DPR = Math.min(2, devicePixelRatio || 1);
@@ -685,12 +724,12 @@
 
     const z = cam.zoom;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-    ctx.translate(W / 2, H * CAM_Y);
+    ctx.translate(W / 2, H * cam.fy);
     ctx.scale(z, z);
     ctx.rotate(cam.rot);
     ctx.translate(-cam.x, -cam.y);
     // the screen is rotated, so cull with a square around the camera big enough to cover it
-    const reach = Math.hypot(W / 2, H * Math.max(CAM_Y, 1 - CAM_Y)) / z;
+    const reach = Math.hypot(W / 2, H * Math.max(cam.fy, 1 - cam.fy)) / z;
     const vx0 = cam.x - reach, vx1 = cam.x + reach, vy0 = cam.y - reach, vy1 = cam.y + reach;
 
     // mowing stripes
@@ -780,7 +819,7 @@
   // ---------- test hooks ----------
   window.__race = {
     state: () => ({
-      phase: game.phase, paused: game.paused, car: game.car, lap: player.lap, totalLaps: TOTAL_LAPS, speed: player.speed, x: player.x, y: player.y,
+      phase: game.phase, paused: game.paused, car: game.car, view: game.view, views: VIEW_IDS, lap: player.lap, totalLaps: TOTAL_LAPS, speed: player.speed, x: player.x, y: player.y,
       angle: player.angle, offroad: player.offroad, position: game.position, raceTime: game.raceTime, bestTime: game.bestTime,
       ai: cars.filter((c) => !c.isPlayer).map((c) => ({ x: c.x, y: c.y, lap: c.lap, car: c.model })),
     }),
@@ -788,13 +827,14 @@
     setInput: (inp) => { override = { up: !!inp.up, down: !!inp.down, left: !!inp.left, right: !!inp.right }; },
     setAutopilot: (on) => { game.autopilot = !!on; },
     selectCar: (id) => { setCar(id); renderSelect(); },
+    setView: (id) => setView(id),
     pause: () => pause(),
     resume: () => resume(),
     view: () => {
       const dx = player.x - cam.x, dy = player.y - cam.y, c = Math.cos(cam.rot), s = Math.sin(cam.rot);
       return {
         heading: wrapAngle(player.angle + cam.rot),
-        sx: W / 2 + (dx * c - dy * s) * cam.zoom, sy: H * CAM_Y + (dx * s + dy * c) * cam.zoom, w: W, h: H,
+        sx: W / 2 + (dx * c - dy * s) * cam.zoom, sy: H * cam.fy + (dx * s + dy * c) * cam.zoom, w: W, h: H, zoom: cam.zoom,
       };
     },
   };
