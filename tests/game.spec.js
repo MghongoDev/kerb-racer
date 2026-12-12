@@ -8,8 +8,14 @@ const { test, expect } = require('@playwright/test');
 const state = (page) => page.evaluate(() => window.__race.state());
 const step = (page, frames) => page.evaluate((n) => window.__race.step(1 / 60, n), frames);
 
-async function startRace(page) {
+// title -> car select -> countdown
+async function toCountdown(page) {
   await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+}
+
+async function startRace(page) {
+  await toCountdown(page);
   await step(page, 60 * 4); // let the 3-2-1 countdown finish
   expect((await state(page)).phase).toBe('racing');
 }
@@ -35,7 +41,9 @@ test('page loads with a canvas, a title screen and no errors', async ({ page }) 
   expect(errors).toEqual([]);
 });
 
-test('Enter starts a countdown, then the race', async ({ page }) => {
+test('Enter goes to car select, Enter again starts a countdown, then the race', async ({ page }) => {
+  await page.keyboard.press('Enter');
+  expect((await state(page)).phase).toBe('select');
   await page.keyboard.press('Enter');
   expect((await state(page)).phase).toBe('countdown');
   await step(page, 60);
@@ -45,7 +53,7 @@ test('Enter starts a countdown, then the race', async ({ page }) => {
 });
 
 test('the car cannot move during the countdown', async ({ page }) => {
-  await page.keyboard.press('Enter');
+  await toCountdown(page);
   const before = await state(page);
   await page.evaluate(() => window.__race.setInput({ up: true }));
   await step(page, 60);
@@ -135,7 +143,7 @@ test('a full race on autopilot counts 3 laps, finishes and saves the best time',
   expect(s.position).toBeGreaterThanOrEqual(1);
   expect(s.position).toBeLessThanOrEqual(4);
   expect(s.raceTime).toBeGreaterThan(10);
-  const saved = await page.evaluate(() => Number(localStorage.getItem('racer.bestTime')));
+  const saved = await page.evaluate(() => Number(localStorage.getItem('racer.best.balanced')));
   expect(saved).toBeCloseTo(s.raceTime, 2);
 
   // Enter restarts
@@ -215,7 +223,7 @@ test('P pauses mid-race: the cars and the clock stop, and P again resumes', asyn
 });
 
 test('the countdown can be paused too', async ({ page }) => {
-  await page.keyboard.press('Enter');
+  await toCountdown(page);
   await page.keyboard.press('p');
   await step(page, 60 * 5);
   const s = await state(page);
@@ -271,4 +279,115 @@ test('pause does nothing on the title screen', async ({ page }) => {
   const s = await state(page);
   expect(s.paused).toBe(false);
   await expect(page.locator('#pause')).toBeHidden();
+});
+
+// ---------- car select ----------
+// pick a car on the select screen with the keyboard, then start the countdown
+async function startRaceIn(page, car) {
+  await page.keyboard.press('Enter');
+  for (let i = 0; i < 3 && (await state(page)).car !== car; i++) await page.keyboard.press('ArrowRight');
+  expect((await state(page)).car).toBe(car);
+  await page.keyboard.press('Enter');
+  await step(page, 60 * 4);
+  expect((await state(page)).phase).toBe('racing');
+}
+
+test('the select screen shows three cars, and arrows change the pick', async ({ page }) => {
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#select')).toBeVisible();
+  await expect(page.locator('#select .car')).toHaveCount(3);
+  expect((await state(page)).car).toBe('balanced');
+  await page.keyboard.press('ArrowRight');
+  expect((await state(page)).car).toBe('speedster');
+  await page.keyboard.press('ArrowRight');
+  expect((await state(page)).car).toBe('grip');
+  await page.keyboard.press('ArrowLeft');
+  expect((await state(page)).car).toBe('speedster');
+  await expect(page.locator('#select .car.on')).toContainText('Speedster');
+});
+
+test('tapping a car picks it, and Esc goes back to the title', async ({ page }) => {
+  await page.keyboard.press('Enter');
+  await page.locator('#select .car', { hasText: 'Grip' }).click();
+  expect((await state(page)).car).toBe('grip');
+  await page.keyboard.press('Escape');
+  expect((await state(page)).phase).toBe('title');
+});
+
+test('the last car you raced is picked next time', async ({ page }) => {
+  await startRaceIn(page, 'grip');
+  await page.reload();
+  await page.keyboard.press('Enter');
+  expect((await state(page)).car).toBe('grip');
+});
+
+test('the Grip car pulls away faster from a standstill than the Speedster', async ({ page }) => {
+  const speedAfter = async (car) => {
+    await page.reload();
+    await startRaceIn(page, car);
+    await page.evaluate(() => window.__race.setInput({ up: true }));
+    await step(page, 60);
+    return (await state(page)).speed;
+  };
+  expect(await speedAfter('grip')).toBeGreaterThan(await speedAfter('speedster') + 15);
+});
+
+test('the Grip car turns more sharply than the Speedster', async ({ page }) => {
+  const turnOf = async (car) => {
+    await page.reload();
+    await startRaceIn(page, car);
+    await page.evaluate(() => window.__race.setInput({ up: true }));
+    await step(page, 90);
+    const a = (await state(page)).angle;
+    await page.evaluate(() => window.__race.setInput({ up: true, right: true }));
+    await step(page, 20);
+    return angleGap((await state(page)).angle, a);
+  };
+  expect(await turnOf('grip')).toBeGreaterThan(await turnOf('speedster') * 1.15);
+});
+
+test('the Speedster has the highest top speed over a lap', async ({ page }) => {
+  const topOf = async (car) => {
+    await page.reload();
+    await startRaceIn(page, car);
+    await page.evaluate(() => window.__race.setAutopilot(true));
+    // read the speed every frame: the peaks on the straights are short
+    return page.evaluate(() => {
+      let top = 0;
+      for (let i = 0; i < 25 * 60; i++) { window.__race.step(1 / 60); top = Math.max(top, window.__race.state().speed); }
+      return top;
+    });
+  };
+  const speedster = await topOf('speedster');
+  expect(speedster).toBeGreaterThan(await topOf('balanced') + 20);
+  expect(speedster).toBeGreaterThan(await topOf('grip') + 20);
+});
+
+test('the rivals drive one of each car', async ({ page }) => {
+  await startRace(page);
+  const models = (await state(page)).ai.map((c) => c.car).sort();
+  expect(models).toEqual(['balanced', 'grip', 'speedster']);
+});
+
+test('best times are kept per car, and the old best moves to Balanced', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('racer.bestTime', '99.5'));
+  await page.reload();
+  expect(await page.evaluate(() => localStorage.getItem('racer.best.balanced'))).toBe('99.5');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#select .car', { hasText: 'Balanced' })).toContainText('1:39.50');
+  await expect(page.locator('#select .car', { hasText: 'Speedster' })).not.toContainText('1:39.50');
+
+  await page.keyboard.press('Escape');
+  await startRaceIn(page, 'speedster');
+  expect((await state(page)).bestTime).toBe(null);
+  await page.evaluate(() => window.__race.setAutopilot(true));
+  let s = await state(page);
+  for (let i = 0; i < 400 && s.phase === 'racing'; i++) { await step(page, 60); s = await state(page); }
+  expect(s.phase).toBe('finished');
+  const saved = await page.evaluate(() => ({
+    speedster: Number(localStorage.getItem('racer.best.speedster')),
+    balanced: Number(localStorage.getItem('racer.best.balanced')),
+  }));
+  expect(saved.speedster).toBeCloseTo(s.raceTime, 2);
+  expect(saved.balanced).toBe(99.5);
 });

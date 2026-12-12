@@ -21,7 +21,7 @@
   #banner { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none;
     font-size: min(22vw, 180px); font-weight: 900; font-style: italic; color: #fff;
     text-shadow: 0 6px 0 var(--accent), 0 10px 30px rgba(0,0,0,.5); }
-  .overlay { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(10,12,16,.45); }
+  .overlay { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(10,12,16,.45); overflow-y: auto; }
   .overlay[hidden], #banner[hidden], .touch[hidden] { display: none; }
   .card { background: var(--panel); border-radius: 14px; padding: 32px 40px; text-align: center; max-width: min(92vw, 460px);
     box-shadow: 0 20px 60px rgba(0,0,0,.45); }
@@ -50,6 +50,26 @@
     background: rgba(20,22,28,.5); color: #fff; font-size: 22px; touch-action: none; }
   .tbtn[hidden] { display: none; }
   #touch-pause { left: 50%; transform: translateX(-50%); }
+  #select .card { max-width: min(96vw, 760px); }
+  .cars { display: flex; gap: 12px; margin-top: 14px; }
+  .car { flex: 1; min-width: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; padding: 12px;
+    background: #23262e; border: 2px solid transparent; border-radius: 12px; }
+  .car.on { border-color: var(--accent); background: #2b2f38; }
+  .car h3 { margin: 0 0 2px; font-size: 18px; font-weight: 900; font-style: italic; }
+  .car canvas { display: block; width: 120px; height: 70px; margin: 0 auto; }
+  .car .blurb { font-size: 12px; opacity: .75; min-height: 2.6em; margin: 0 0 6px; }
+  .stat { display: flex; align-items: center; gap: 6px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; opacity: .9; }
+  .stat span { width: 74px; }
+  .stat i { flex: 1; height: 6px; border-radius: 3px; background: #3a3e48; position: relative; overflow: hidden; }
+  .stat i b { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
+  .car .best { margin: 8px 0 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+  @media (max-width: 560px) {
+    #select .card { padding: 18px 14px; }
+    .cars { flex-direction: column; gap: 8px; }
+    .car { padding: 8px 12px; }
+    .car canvas { width: 86px; height: 50px; }
+    .car .blurb { display: none; }
+  }
 </style>
 </head>
 <body>
@@ -72,7 +92,19 @@
     <p>Three laps. Three rivals. Stay on the tarmac.</p>
     <p><kbd>↑</kbd> <kbd>W</kbd> gas &nbsp; <kbd>↓</kbd> <kbd>S</kbd> brake &nbsp; <kbd>←</kbd><kbd>→</kbd> <kbd>A</kbd><kbd>D</kbd> steer</p>
     <p id="title-best"></p>
-    <button class="go" id="btn-start">Start race <small>(Enter)</small></button>
+    <button class="go" id="btn-start">Choose car <small>(Enter)</small></button>
+  </div>
+</div>
+
+<div class="overlay" id="select" hidden>
+  <div class="card">
+    <h2>Pick your car</h2>
+    <p><kbd>←</kbd><kbd>→</kbd> choose &nbsp; <kbd>Enter</kbd> race &nbsp; <kbd>Esc</kbd> back</p>
+    <div class="cars" id="cars"></div>
+    <div class="stack" style="flex-direction:row;justify-content:center">
+      <button class="go quiet" id="btn-back">Back</button>
+      <button class="go" id="btn-race">Start race <small>(Enter)</small></button>
+    </div>
   </div>
 </div>
 
@@ -117,13 +149,25 @@
   const TOTAL_LAPS = 3;
   const ROAD_HW = 95;           // half width of the road
   const SPACING = 20;           // distance between track samples
-  const MAX_SPEED = 560;
   const OFFROAD_MAX = 210;
-  const ACCEL = 300, BRAKE = 620, REV_ACCEL = 260, REV_MAX = 170, COAST = 140, OFFROAD_DECEL = 700;
-  const STEER_RATE = 2.7;
+  const BRAKE = 620, REV_ACCEL = 260, REV_MAX = 170, COAST = 140, OFFROAD_DECEL = 700;
   const CAR_R = 19;
   const KMH = 0.4;
-  const BEST_KEY = 'racer.bestTime';
+  const OLD_BEST_KEY = 'racer.bestTime';   // one best time from before there was a choice of car
+  const BEST_KEY = (car) => `racer.best.${car}`;
+  const CAR_KEY = 'racer.car';
+
+  // the cars you can pick. gripLoss: how much steering fades at top speed.
+  // len and wid are the half length and half width of the body, for drawing.
+  const CARS = {
+    balanced:  { name: 'Balanced',  blurb: 'Good at everything. The car to learn on.',
+      maxSpeed: 560, accel: 300, steer: 2.7, gripLoss: 0.3, len: 22, wid: 11 },
+    speedster: { name: 'Speedster', blurb: 'Fastest on the straights. Slow off the line, loose in corners.',
+      maxSpeed: 620, accel: 260, steer: 2.4, gripLoss: 0.4, len: 26, wid: 9 },
+    grip:      { name: 'Grip',      blurb: 'Quick off the line and sharp in corners. Lower top speed.',
+      maxSpeed: 510, accel: 340, steer: 3.1, gripLoss: 0.2, len: 20, wid: 13 },
+  };
+  const CAR_IDS = Object.keys(CARS);
 
   const CONTROL = [
     [0, 0], [900, -40], [1500, 100], [1750, 500], [1500, 850], [1100, 800], [900, 1050],
@@ -223,33 +267,53 @@
   })();
 
   // ---------- cars ----------
-  const CAR_COLORS = ['#e63946', '#3a86ff', '#ffbe0b'];
-  const AI_SKILL = [0.95, 0.91, 0.87];
+  const PLAYER_COLOR = '#fb5607';
+  const RIVALS = [
+    { car: 'grip', color: '#e63946', skill: 0.95 },
+    { car: 'balanced', color: '#3a86ff', skill: 0.91 },
+    { car: 'speedster', color: '#ffbe0b', skill: 0.87 },
+  ];
   let cars = [], player;
 
-  function makeCar(slot, color, isPlayer, skill) {
+  function makeCar(slot, model, color, isPlayer, skill) {
     const back = 6 + slot * 5;
     const idx = wrapIdx(-back);
     const lat = slot % 2 ? 38 : -38;
     const a = track.ang[idx];
     return {
       x: track.xs[idx] - Math.sin(a) * lat, y: track.ys[idx] + Math.cos(a) * lat,
-      angle: a, speed: 0, color, isPlayer, skill, lane: lat * 0.5,
+      angle: a, speed: 0, model, spec: CARS[model], color, isPlayer, skill, lane: lat * 0.5,
       idx, prog: -back, maxProg: -back, lap: 1, lapStart: 0, lapTimes: [],
       finished: false, finishTime: 0, offroad: false, steer: 0,
     };
   }
 
   // ---------- game state ----------
-  const game = { phase: 'title', paused: false, countdown: 0, raceTime: 0, goFlash: 0, autopilot: false, position: 4, bestTime: null, newBest: false };
-  const stored = Number(localStorage.getItem(BEST_KEY));
-  game.bestTime = stored > 0 ? stored : null;
+  const game = { phase: 'title', paused: false, car: 'balanced', countdown: 0, raceTime: 0, goFlash: 0, autopilot: false, position: 4, bestTime: null, newBest: false };
+  const store = {
+    get: (k) => { try { return localStorage.getItem(k); } catch (_) { return null; } },
+    set: (k, v) => { try { localStorage.setItem(k, v); } catch (_) { /* storage blocked */ } },
+    del: (k) => { try { localStorage.removeItem(k); } catch (_) { /* storage blocked */ } },
+  };
+  // move the old single best time over to the Balanced car, which is the car it was set in
+  if (store.get(OLD_BEST_KEY) !== null) {
+    if (store.get(BEST_KEY('balanced')) === null) store.set(BEST_KEY('balanced'), store.get(OLD_BEST_KEY));
+    store.del(OLD_BEST_KEY);
+  }
+  const bests = {};
+  for (const id of CAR_IDS) { const v = Number(store.get(BEST_KEY(id))); bests[id] = v > 0 ? v : null; }
+  function setCar(id) {
+    if (!CARS[id]) return;
+    game.car = id;
+    game.bestTime = bests[id];
+  }
+  setCar(store.get(CAR_KEY) || 'balanced');
   const skids = [];
 
   function resetRace() {
     cars = [];
-    for (let i = 0; i < 3; i++) cars.push(makeCar(i, CAR_COLORS[i], false, AI_SKILL[i]));
-    player = makeCar(3, '#fb5607', true, 1);
+    RIVALS.forEach((r, i) => cars.push(makeCar(i, r.car, r.color, false, r.skill)));
+    player = makeCar(3, game.car, PLAYER_COLOR, true, 1);
     cars.push(player);
     game.raceTime = 0;
     game.autopilot = false;
@@ -259,8 +323,20 @@
     cam.x = player.x; cam.y = player.y; cam.rot = -player.angle - Math.PI / 2;
   }
 
+  function showSelect() {
+    game.phase = 'select';
+    showOverlay('select');
+    $('btn-race').focus();
+  }
+  function moveSelection(d) {
+    const i = CAR_IDS.indexOf(game.car);
+    setCar(CAR_IDS[(i + d + CAR_IDS.length) % CAR_IDS.length]);
+    renderSelect();
+  }
+
   function startCountdown() {
     game.paused = false;
+    store.set(CAR_KEY, game.car);
     resetRace();
     game.phase = 'countdown';
     game.countdown = 3;
@@ -274,10 +350,17 @@
   const KEYMAP = { ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down', ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right' };
 
   addEventListener('keydown', (e) => {
+    if (game.phase === 'select') {
+      const d = { ArrowLeft: -1, KeyA: -1, ArrowRight: 1, KeyD: 1 }[e.code];
+      if (d) { e.preventDefault(); moveSelection(d); return; }
+      if (e.code === 'Enter' || e.code === 'NumpadEnter') { e.preventDefault(); startCountdown(); return; }
+      if (e.code === 'Escape') { quitToTitle(); return; }
+    }
     const k = KEYMAP[e.code];
     if (k) { keys[k] = true; e.preventDefault(); return; }
     if (e.code === 'Enter' || e.code === 'NumpadEnter') {
-      if (game.phase === 'title' || game.phase === 'finished') { e.preventDefault(); startCountdown(); }
+      if (game.phase === 'title') { e.preventDefault(); showSelect(); }
+      else if (game.phase === 'finished') { e.preventDefault(); startCountdown(); }
     }
     if (e.code === 'KeyP' && canPause()) { e.preventDefault(); game.paused ? resume() : pause(); return; }
     if (e.code === 'Escape') {
@@ -326,7 +409,7 @@
     const diff = wrapAngle(Math.atan2(ty - car.y, tx - car.x) - car.angle);
     const steer = clamp(diff * 3, -1, 1);
     const curv = curvatureAhead(car.idx, 8 + Math.floor(car.speed / 28));
-    const target = MAX_SPEED * skill * clamp(1 - curv * 0.55, 0.4, 1);
+    const target = car.spec.maxSpeed * skill * clamp(1 - curv * 0.55, 0.4, 1);
     return { up: car.speed < target - 8, down: car.speed > target + 30, steer };
   }
 
@@ -335,22 +418,23 @@
     car.idx = nearestIdx(car.x, car.y, car.idx);
     const lat = lateral(car.x, car.y, car.idx);
     car.offroad = Math.abs(lat) > ROAD_HW;
-    const cap = car.offroad ? OFFROAD_MAX : MAX_SPEED;
+    const spec = car.spec;
+    const cap = car.offroad ? OFFROAD_MAX : spec.maxSpeed;
 
     if (inp.up && !inp.down) {
       if (car.speed < 0) car.speed += BRAKE * dt;
-      else if (car.speed < cap) car.speed = Math.min(cap, car.speed + ACCEL * dt * (1 - 0.45 * car.speed / MAX_SPEED));
+      else if (car.speed < cap) car.speed = Math.min(cap, car.speed + spec.accel * dt * (1 - 0.45 * car.speed / spec.maxSpeed));
     } else if (inp.down) {
       car.speed -= (car.speed > 0 ? BRAKE : REV_ACCEL) * dt;
     } else {
       car.speed -= Math.sign(car.speed) * Math.min(Math.abs(car.speed), COAST * dt);
     }
-    car.speed = clamp(car.speed, -REV_MAX, MAX_SPEED);
+    car.speed = clamp(car.speed, -REV_MAX, spec.maxSpeed);
     if (car.speed > cap) car.speed = Math.max(cap, car.speed - OFFROAD_DECEL * dt);
 
-    const grip = clamp(Math.abs(car.speed) / 180, 0, 1) * (1 - 0.3 * Math.abs(car.speed) / MAX_SPEED);
+    const grip = clamp(Math.abs(car.speed) / 180, 0, 1) * (1 - spec.gripLoss * Math.abs(car.speed) / spec.maxSpeed);
     car.steer += (inp.steer - car.steer) * Math.min(1, dt * 12);
-    car.angle = wrapAngle(car.angle + car.steer * STEER_RATE * grip * dt * Math.sign(car.speed || 1));
+    car.angle = wrapAngle(car.angle + car.steer * spec.steer * grip * dt * Math.sign(car.speed || 1));
     car.x += Math.cos(car.angle) * car.speed * dt;
     car.y += Math.sin(car.angle) * car.speed * dt;
 
@@ -424,7 +508,7 @@
     cam.y += (player.y - cam.y) * k;
     cam.rot += wrapAngle(-player.angle - Math.PI / 2 - cam.rot) * (1 - Math.exp(-dt * 14));
     cam.rot = wrapAngle(cam.rot);
-    const sp = Math.abs(player.speed) / MAX_SPEED;
+    const sp = Math.abs(player.speed) / player.spec.maxSpeed;
     const targetZoom = clamp(Math.min(W, H) / 760, 0.55, 1.5) * (1 - 0.18 * sp);
     cam.zoom += (targetZoom - cam.zoom) * (1 - Math.exp(-dt * 3));
   }
@@ -455,9 +539,9 @@
     game.phase = 'finished';
     game.raceTime = player.finishTime;
     if (game.bestTime === null || player.finishTime < game.bestTime) {
-      game.bestTime = player.finishTime;
+      game.bestTime = bests[game.car] = player.finishTime;
       game.newBest = true;
-      try { localStorage.setItem(BEST_KEY, String(player.finishTime)); } catch (_) { /* storage blocked */ }
+      store.set(BEST_KEY(game.car), String(player.finishTime));
     }
     showResults();
   }
@@ -475,7 +559,9 @@
     $('title').hidden = which !== 'title';
     $('results').hidden = which !== 'results';
     $('pause').hidden = which !== 'pause';
-    $('title-best').textContent = game.bestTime ? `Best race: ${fmt(game.bestTime)}` : '';
+    $('select').hidden = which !== 'select';
+    $('title-best').textContent = game.bestTime ? `Best race (${CARS[game.car].name}): ${fmt(game.bestTime)}` : '';
+    if (which === 'select') renderSelect();
   }
   function showResults() {
     $('res-pos').textContent = `${ordinal(game.position)} place`;
@@ -485,7 +571,30 @@
     showOverlay('results');
     $('btn-again').focus();
   }
-  $('btn-start').addEventListener('click', startCountdown);
+  // car select: one card per car, with a drawing, stat bars and its best time
+  const STAT_BARS = [
+    ['Top speed', (c) => c.maxSpeed, 480, 640],
+    ['Pickup', (c) => c.accel, 230, 360],
+    ['Handling', (c) => c.steer, 2.2, 3.3],
+  ];
+  $('cars').innerHTML = CAR_IDS.map((id) => {
+    const c = CARS[id];
+    const bars = STAT_BARS.map(([label, get, lo, hi]) =>
+      `<div class="stat"><span>${label}</span><i><b style="width:${Math.round(100 * (get(c) - lo) / (hi - lo))}%"></b></i></div>`).join('');
+    return `<button class="car" data-car="${id}"><h3>${c.name}</h3><canvas width="240" height="140"></canvas>` +
+      `<p class="blurb">${c.blurb}</p>${bars}<p class="best"></p></button>`;
+  }).join('');
+  document.querySelectorAll('#cars .car').forEach((el) => el.addEventListener('click', () => { setCar(el.dataset.car); renderSelect(); }));
+  function renderSelect() {
+    document.querySelectorAll('#cars .car').forEach((el) => {
+      const id = el.dataset.car;
+      el.classList.toggle('on', id === game.car);
+      el.querySelector('.best').textContent = `Best race: ${fmt(bests[id])}`;
+    });
+  }
+  $('btn-start').addEventListener('click', showSelect);
+  $('btn-race').addEventListener('click', startCountdown);
+  $('btn-back').addEventListener('click', quitToTitle);
   $('btn-again').addEventListener('click', startCountdown);
   $('btn-resume').addEventListener('click', resume);
   $('btn-restart').addEventListener('click', startCountdown);
@@ -538,23 +647,36 @@
     ctx.closePath();
   }
 
+  // a car seen from above, pointing along +x, drawn at the origin of the current transform
+  function drawCarBody(g, spec, color) {
+    const L = spec.len, Wd = spec.wid;
+    g.fillStyle = 'rgba(0,0,0,.3)';
+    g.beginPath(); g.roundRect(-L + 2, -Wd + 2, L * 2, Wd * 2 + 2, 7); g.fill();
+    g.fillStyle = '#16181c';
+    const wx = L * 0.64, ww = Wd > 12 ? 6 : 4;
+    for (const [x, y] of [[-wx, -Wd - 2], [wx - 10, -Wd - 2], [-wx, Wd + 2 - ww], [wx - 10, Wd + 2 - ww]]) g.fillRect(x, y, 10, ww);
+    g.fillStyle = color;
+    g.beginPath(); g.roundRect(-L, -Wd, L * 2, Wd * 2, 7); g.fill();
+    g.fillStyle = 'rgba(255,255,255,.85)';
+    g.fillRect(-L, -2, L * 2, 4);
+    g.fillStyle = '#1e2a38';
+    g.beginPath(); g.roundRect(2, -Wd + 3, 9, Wd * 2 - 6, 3); g.fill();
+    g.beginPath(); g.roundRect(-15, -Wd + 4, 6, Wd * 2 - 8, 2); g.fill();
+    if (spec.len > 24) { g.fillStyle = '#16181c'; g.fillRect(-L - 3, -Wd - 3, 4, Wd * 2 + 6); }  // the Speedster's rear wing
+  }
   function drawCar(c) {
     ctx.save();
     ctx.translate(c.x, c.y);
     ctx.rotate(c.angle);
-    ctx.fillStyle = 'rgba(0,0,0,.3)';
-    ctx.beginPath(); ctx.roundRect(-20, -9, 44, 24, 7); ctx.fill();
-    ctx.fillStyle = '#16181c';
-    for (const [x, y] of [[-14, -13], [10, -13], [-14, 9], [10, 9]]) ctx.fillRect(x, y, 10, 4);
-    ctx.fillStyle = c.color;
-    ctx.beginPath(); ctx.roundRect(-22, -11, 44, 22, 7); ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,.85)';
-    ctx.fillRect(-22, -2, 44, 4);
-    ctx.fillStyle = '#1e2a38';
-    ctx.beginPath(); ctx.roundRect(2, -8, 9, 16, 3); ctx.fill();
-    ctx.beginPath(); ctx.roundRect(-15, -7, 6, 14, 2); ctx.fill();
+    drawCarBody(ctx, c.spec, c.color);
     ctx.restore();
   }
+  document.querySelectorAll('#cars .car canvas').forEach((cv) => {
+    const g = cv.getContext('2d');
+    g.translate(cv.width / 2, cv.height / 2);
+    g.scale(2.6, 2.6);
+    drawCarBody(g, CARS[cv.parentElement.dataset.car], PLAYER_COLOR);
+  });
 
   function drawWorld() {
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -658,13 +780,14 @@
   // ---------- test hooks ----------
   window.__race = {
     state: () => ({
-      phase: game.phase, paused: game.paused, lap: player.lap, totalLaps: TOTAL_LAPS, speed: player.speed, x: player.x, y: player.y,
+      phase: game.phase, paused: game.paused, car: game.car, lap: player.lap, totalLaps: TOTAL_LAPS, speed: player.speed, x: player.x, y: player.y,
       angle: player.angle, offroad: player.offroad, position: game.position, raceTime: game.raceTime, bestTime: game.bestTime,
-      ai: cars.filter((c) => !c.isPlayer).map((c) => ({ x: c.x, y: c.y, lap: c.lap })),
+      ai: cars.filter((c) => !c.isPlayer).map((c) => ({ x: c.x, y: c.y, lap: c.lap, car: c.model })),
     }),
     step: (dt, frames = 1) => { for (let i = 0; i < frames; i++) step(dt); render(); },
     setInput: (inp) => { override = { up: !!inp.up, down: !!inp.down, left: !!inp.left, right: !!inp.right }; },
     setAutopilot: (on) => { game.autopilot = !!on; },
+    selectCar: (id) => { setCar(id); renderSelect(); },
     pause: () => pause(),
     resume: () => resume(),
     view: () => {
